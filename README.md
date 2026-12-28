@@ -1,4 +1,29 @@
-# Hex BN+EN — Bengali + English only transcription
+# Hex BN+EN — Bengali + English LIVE DICTATION (মুখে বলুন, লেখা হবে)
+
+## 🎙️ hex-dictate.exe — মুখে বলুন, cursor-এর জায়গায় লেখা বসবে
+
+Windows 10/11 (64-bit)-এ **live dictation**: browser, Notepad, যেকোনো
+জায়গায় cursor রেখে key চাপুন, কথা বলুন, আবার key চাপুন — লেখা ওখানেই
+বসে যাবে। শুধু **বাংলা + English**, পরিষ্কার spelling।
+
+- **F9** = বাংলা বলুন (আবার F9 = শেষ) · **F10** = Speak English (F10 again = done)
+- Backup: **Ctrl+Alt+B** = বাংলা · **Ctrl+Alt+E** = English
+- Tray icon right-click = menu/Exit; beep শুনলেই বুঝবেন recording শুরু/শেষ
+- প্রথমবার model একবার download (বাংলা ~850 MB / English ~731 MB,
+  checksumসহ), তারপর offline। SmartScreen warning দিলে
+  "More info → Run anyway"।
+- Download: Releases থেকে `hex-dictate.exe`। বিস্তারিত:
+  [`windows-dictate/`](windows-dictate/README.md)
+
+![Bengali dictation](docs/hex-dictate-screenshot-bn.png)
+
+![English dictation](docs/hex-dictate-screenshot-en.png)
+
+Verified 2026-12-28 (same code/engine/models): Bengali and English test
+speech transcribed with every word correct. Clear speech is near-perfect;
+names/numbers/noise can still miss — no model guarantees 100% spelling.
+
+---
 
 A Bengali + English only setup for [Hex](https://github.com/anomalyco/hex)
 (open-source speech-to-text by anomalyco). Hex itself is **not** included or
@@ -45,7 +70,7 @@ Clear speech is near-perfect, but names/numbers/noisy audio can still be
 misspelled — no model guarantees zero spelling misses.
 
 
-## Windows EXE
+## Windows EXE (file transcription, secondary)
 
 `hex-bn-en.exe` (Windows 10/11, 64-bit, ~12 MB) — double-click, pick an
 audio file, choose Bengali or English. First run downloads the model once
