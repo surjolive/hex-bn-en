@@ -29,6 +29,18 @@ work. Real quit: tray icon right-click → Exit.
    clipboard-এ থাকে — Ctrl+V চাপুন। শেষ লেখা window-তেই দেখা যায়।
 9. Window বন্ধ (X) = tray-তে minimize, চলতে থাকে। Tray right-click:
    Open / বাংলা / English / Exit।
+10. **Desktop icon + automatic run:** প্রথমবার চালালেই Desktop-এ
+    "Hex Dictate (বাংলা-English)" icon বানানো হয় (microphone + অ icon)
+    আর Windows চালু হইলে software নিজে নিজে tray-তে চালু হয় —
+    বারবার exe-তে click করতে হবে না। Window-তে "Desktop icon বানাও"
+    button আর "Windows চালু হইলে automatic run" checkbox (default ON)
+    আছে। Icon-এ click করলে চলমান software-এর window-ই সামনে আসবে,
+    দ্বিতীয় copy চালু হবে না। EXE অন্য জায়গায় সরালে shortcut/auto-run
+    নিজে নিজে update হবে।
+11. **Model অবস্থা:** window-তে দুই model-এর জন্যই দেখাবে
+    "বাংলা model: Available আছে ✓ (ready)" অথবা "Available নাই"।
+    না থাকলে পাশে "Download করো" button (progress window-তেই);
+    থাকলে button disabled "Ready ✓" — download লাগবে না।
 
 Model থাকে `%LOCALAPPDATA%\hex-bn-en\models`-এ (hex-bn-en.exe-র সাথে
 shared)। একবারে সর্বোচ্চ ~2 মিনিট; ছোট বাক্যে বললে spelling সবচেয়ে
@@ -41,6 +53,9 @@ shared)। একবারে সর্বোচ্চ ~2 মিনিট; ছ�
 ![Recording](../docs/hex-dictate-gui-recording.png)
 ![Download](../docs/hex-dictate-gui-download.png)
 ![Done](../docs/hex-dictate-gui-done.png)
+![Model available / not available](../docs/hex-dictate-gui-models.png)
+![No models yet — Download buttons](../docs/hex-dictate-gui-models-none.png)
+![App icon](../docs/hex-dictate-icon-preview.png)
 
 ## How it works
 - GUI-subsystem exe (no console), Win32 window + tray icon, stdlib-only
@@ -78,8 +93,11 @@ shared)। একবারে সর্বোচ্চ ~2 মিনিট; ছ�
 
 ## Build
 ```sh
-GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H windowsgui" -o hex-dictate.exe .
+./build.sh   # make_icon.py + windres (.ico resource) + go build
 go test ./...
 ```
+Icon: `hex-dictate.ico` (16/32/48/64/128/256, original art by
+`make_icon.py`) embedded in the EXE — window, taskbar, tray আর
+Desktop shortcut সব জায়গায় একই icon।
 
 Unsigned exe: SmartScreen may warn — "More info" → "Run anyway".

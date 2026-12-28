@@ -17,6 +17,10 @@ button, mic level bar, recording status, শেষ লেখা, settings। Win
   F10-এ। তারপর offline। SmartScreen warning দিলে "More info → Run anyway"।
 - কিছু শোনা না গেলে window-তে পরিষ্কার message দেখাবে; লেখা না বসলে
   clipboard-এ থাকবে, Ctrl+V চাপলেই হবে। Log: exe-র পাশে `hex-dictate.log`।
+- **Desktop icon + automatic run:** প্রথমবার চালালেই Desktop-এ
+  microphone+অ iconসহ shortcut বানানো হয়, Windows চালু হইলে
+  নিজে নিজে tray-তে চালু হয়। Window-তে model অবস্থাও দেখাবে:
+  "Available আছে ✓" নাকি "Available নাই" + Download button।
 - Download: Releases থেকে `hex-dictate.exe`। বিস্তারিত:
   [`windows-dictate/`](windows-dictate/README.md)
 
@@ -27,6 +31,10 @@ button, mic level bar, recording status, শেষ লেখা, settings। Win
 ![Model download progress](docs/hex-dictate-gui-download.png)
 
 ![Text pasted at cursor](docs/hex-dictate-gui-done.png)
+
+![Model available / not available](docs/hex-dictate-gui-models.png)
+
+![App icon](docs/hex-dictate-icon-preview.png)
 
 Tested first, then uploaded (2026-12-29): GUI build run under Wine,
 hold/toggle logic unit-tested, Bengali and English test speech through

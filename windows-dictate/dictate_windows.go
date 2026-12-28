@@ -84,6 +84,7 @@ var (
 	pGetAsyncKeyState    = user32.NewProc("GetAsyncKeyState")
 	pGetSystemMetrics    = user32.NewProc("GetSystemMetrics")
 	pEnableWindow        = user32.NewProc("EnableWindow")
+	pRedrawWindow        = user32.NewProc("RedrawWindow")
 
 	pGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
 	pCreateMutexW     = kernel32.NewProc("CreateMutexW")
@@ -163,12 +164,16 @@ const (
 	hotBnAlt = 3
 	hotEnAlt = 4
 
-	idBtnBn      = 2001
-	idBtnEn      = 2002
-	idChkTopmost = 2003
-	idChkBeep    = 2004
-	idBtnLog     = 2005
-	idBtnHide    = 2006
+	idBtnBn        = 2001
+	idBtnEn        = 2002
+	idChkTopmost   = 2003
+	idChkBeep      = 2004
+	idBtnLog       = 2005
+	idBtnHide      = 2006
+	idChkAutostart = 2007
+	idBtnDesktop   = 2008
+	idBtnDlBn      = 2009
+	idBtnDlEn      = 2010
 
 	menuOpen = 1000
 	menuBn   = 1001
@@ -274,8 +279,10 @@ func copyUTF16(dst []uint16, s string) {
 // ---------- settings (ini in app dir) ----------
 
 var (
-	settingTopmost = true
-	settingBeep    = true
+	settingTopmost      = true
+	settingBeep         = true
+	settingAutostart    = true // default ON (Boss: automatic run)
+	settingFirstRunDone = false
 )
 
 func loadSettings() {
@@ -293,6 +300,10 @@ func loadSettings() {
 			settingTopmost = kv[1] == "1"
 		case "beep":
 			settingBeep = kv[1] == "1"
+		case "autostart":
+			settingAutostart = kv[1] == "1"
+		case "firstrun":
+			settingFirstRunDone = kv[1] == "1"
 		}
 	}
 }
@@ -305,7 +316,8 @@ func saveSettings() {
 		return "0"
 	}
 	os.WriteFile(filepath.Join(appDir(), "settings.ini"),
-		[]byte("topmost="+b(settingTopmost)+"\nbeep="+b(settingBeep)+"\n"), 0o644)
+		[]byte("topmost="+b(settingTopmost)+"\nbeep="+b(settingBeep)+
+			"\nautostart="+b(settingAutostart)+"\nfirstrun="+b(settingFirstRunDone)+"\n"), 0o644)
 }
 
 func beep(freq, ms uintptr) {
@@ -317,20 +329,25 @@ func beep(freq, ms uintptr) {
 // ---------- GUI state ----------
 
 var (
-	hwndMain    uintptr
-	hStatus     uintptr
-	hDetail     uintptr
-	hProgress   uintptr
-	hLevel      uintptr
-	hTranscript uintptr
-	hBtnBn      uintptr
-	hBtnEn      uintptr
-	hChkTopmost uintptr
-	hChkBeep    uintptr
-	hIconApp    uintptr
-	hookHandle  uintptr
-	quitting    bool
-	demoMode    bool
+	hwndMain      uintptr
+	hStatus       uintptr
+	hDetail       uintptr
+	hProgress     uintptr
+	hLevel        uintptr
+	hTranscript   uintptr
+	hBtnBn        uintptr
+	hBtnEn        uintptr
+	hChkTopmost   uintptr
+	hChkBeep      uintptr
+	hChkAutostart uintptr
+	hModelBn      uintptr
+	hModelEn      uintptr
+	hBtnDlBn      uintptr
+	hBtnDlEn      uintptr
+	hIconApp      uintptr
+	hookHandle    uintptr
+	quitting      bool
+	demoMode      bool
 
 	uiMu          sync.Mutex
 	uiTitle       = "চালু হচ্ছে…"
@@ -387,6 +404,72 @@ func refreshUI() {
 		pSendMessageW.Call(hProgress, pbmSetPos, uintptr(int(pct)), 0)
 	}
 	trayTip("Hex Dictate — " + title)
+	refreshModels()
+}
+
+// demoModelOverride: -1 = real check, 0 = force not available,
+// 1 = force available (screenshots/tests).
+var demoModelBn, demoModelEn = -1, -1
+
+func modelAvailable(lang string) bool {
+	if lang == "bn" && demoModelBn >= 0 {
+		return demoModelBn == 1
+	}
+	if lang == "en" && demoModelEn >= 0 {
+		return demoModelEn == 1
+	}
+	_, ok := modelPresent(appDir(), models[lang])
+	return ok
+}
+
+// refreshModels shows, for each model, "Available আছে ✓" or
+// "Available নাই" + a Download button (disabled once ready).
+func refreshModels() {
+	if hModelBn == 0 {
+		return
+	}
+	row := func(hLabel, hBtn uintptr, lang, name string) {
+		if modelAvailable(lang) {
+			pSetWindowTextW.Call(hLabel, uintptr(unsafe.Pointer(u16(name+" model: Available আছে ✓ (ready)"))))
+			pSetWindowTextW.Call(hBtn, uintptr(unsafe.Pointer(u16("Ready ✓"))))
+			pEnableWindow.Call(hBtn, 0)
+		} else {
+			pSetWindowTextW.Call(hLabel, uintptr(unsafe.Pointer(u16(name+" model: Available নাই — download লাগবে"))))
+			pSetWindowTextW.Call(hBtn, uintptr(unsafe.Pointer(u16("Download করো"))))
+			pEnableWindow.Call(hBtn, 1)
+		}
+	}
+	row(hModelBn, hBtnDlBn, "bn", "বাংলা")
+	row(hModelEn, hBtnDlEn, "en", "English")
+}
+
+// downloadModelBtn: window Download button for one model.
+func downloadModelBtn(lang string) {
+	mu.Lock()
+	if busy || recording {
+		mu.Unlock()
+		beep(300, 120)
+		return
+	}
+	busy = true
+	mu.Unlock()
+	go func() {
+		defer func() {
+			mu.Lock()
+			busy = false
+			mu.Unlock()
+			postUI(wmStatusUpdate)
+		}()
+		if _, err := ensureModel(appDir(), models[lang]); err != nil {
+			setStatus("Model download হইলো না", err.Error()+" — internet দেখে আবার Download চাপো।")
+			setProgress(-1)
+			beep(250, 350)
+			return
+		}
+		setStatus(models[lang].name+" model Available আছে ✓",
+			"Ready — F9 বাংলা / F10 English। Cursor যেখানে, লেখা সেখানে।")
+		beep(990, 100)
+	}()
 }
 
 func refreshLevel() {
@@ -400,9 +483,17 @@ func refreshLevel() {
 	pSendMessageW.Call(hLevel, pbmSetPos, uintptr(v), 0)
 }
 
+func redrawAll() {
+	if hwndMain != 0 {
+		// RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW|RDW_ERASE
+		pRedrawWindow.Call(hwndMain, 0, 0, 0x0001|0x0080|0x0100|0x0004)
+	}
+}
+
 func showMainWindow() {
 	pShowWindow.Call(hwndMain, swShow)
 	pSetForegroundWindow.Call(hwndMain)
+	redrawAll()
 }
 
 func hideToTray(balloon bool) {
@@ -968,6 +1059,14 @@ func showTrayMenu() {
 // ---------- app icon (drawn at runtime: green rounded square + mic) --
 
 func makeAppIcon() uintptr {
+	// embedded .ico resource (id 1): window/taskbar/tray/desktop
+	if hInst, _, _ := pGetModuleHandleW.Call(0); hInst != 0 {
+		if icon, _, _ := pLoadIconW.Call(hInst, 1); icon != 0 {
+			logLine("ICON loaded from embedded resource")
+			return icon
+		}
+	}
+	logLine("ICON resource missing, drawing fallback")
 	const S = 32
 	bgra := make([]byte, S*S*4)
 	set := func(x, y int, r, g, b, a byte) {
@@ -1113,6 +1212,28 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			settingTopmost = r == 1
 			applyTopmost()
 			saveSettings()
+		case idBtnDlBn:
+			downloadModelBtn("bn")
+		case idBtnDlEn:
+			downloadModelBtn("en")
+		case idBtnDesktop:
+			if _, err := createDesktopShortcut(); err == nil {
+				setStatus("Desktop icon বানানো হইছে!",
+					"Desktop-এ \"Hex Dictate (বাংলা-English)\" icon-এ click করলেই চলবে।")
+				trayBalloon("Desktop icon বানানো হইছে — Desktop থেকে click করলেই Hex Dictate চলবে।")
+			} else {
+				setStatus("Desktop icon বানানো গেল না", err.Error())
+			}
+		case idChkAutostart:
+			r, _, _ := pSendMessageW.Call(hChkAutostart, bmGetCheck, 0, 0)
+			settingAutostart = r == 1
+			setAutostart(settingAutostart)
+			saveSettings()
+			if settingAutostart {
+				setStatus("Automatic run ON", "Windows চালু হইলেই Hex Dictate tray-তে নিজে নিজে চালু হবে।")
+			} else {
+				setStatus("Automatic run OFF", "Windows চালু হইলে নিজে চালু হবে না — Desktop icon-এ click করে চালাও।")
+			}
 		case idChkBeep:
 			r, _, _ := pSendMessageW.Call(hChkBeep, bmGetCheck, 0, 0)
 			settingBeep = r == 1
@@ -1178,7 +1299,7 @@ func createMainWindow() {
 	iccVal := icc{size: 8, flags: 0x20} // ICC_PROGRESS_CLASS
 	pInitCommonControlsEx.Call(uintptr(unsafe.Pointer(&iccVal)))
 
-	const W, H = 540, 505
+	const W, H = 540, 592
 	sw, _, _ := pGetSystemMetrics.Call(0)
 	sh, _, _ := pGetSystemMetrics.Call(1)
 	x := int(sw) - W - 24
@@ -1220,18 +1341,29 @@ func createMainWindow() {
 
 	hTranscript = child("STATIC", "শেষ লেখা: "+uiTranscript, ssLeft|wsBorder, 18, 256, 500, 62, 0, fNormal)
 
-	child("STATIC", "কীভাবে: যেখানে লিখতে চাও cursor রাখো (browser / Notepad)।\nF9 চেপে ধরে বাংলা বলো, ছেড়ে দিলেই লেখা বসবে। English = F10।\nঅথবা একবার চাপো, বলো, আবার চাপো। Backup: Ctrl+Alt+B / Ctrl+Alt+E।\nWindow বন্ধ (X) করলে tray-তে চলতে থাকবে। পুরোপুরি বন্ধ: tray → Exit।",
-		ssLeft, 18, 326, 500, 78, 0, fSmall)
+	child("STATIC", "Model অবস্থা:", ssLeft, 18, 326, 200, 20, 0, fSmall)
+	hModelBn = child("STATIC", "বাংলা model: …", ssLeft, 18, 348, 340, 24, 0, fNormal)
+	hBtnDlBn = child("BUTTON", "Download করো", bsPushButton, 368, 346, 150, 28, idBtnDlBn, fSmall)
+	hModelEn = child("STATIC", "English model: …", ssLeft, 18, 382, 340, 24, 0, fNormal)
+	hBtnDlEn = child("BUTTON", "Download করো", bsPushButton, 368, 380, 150, 28, idBtnDlEn, fSmall)
 
-	hChkTopmost = child("BUTTON", "Window সবসময় উপরে", bsAutoCheckBox, 18, 408, 200, 22, idChkTopmost, fSmall)
-	hChkBeep = child("BUTTON", "Beep শব্দ", bsAutoCheckBox, 228, 408, 110, 22, idChkBeep, fSmall)
-	child("BUTTON", "Log খোলো", bsPushButton, 348, 404, 82, 28, idBtnLog, fSmall)
-	child("BUTTON", "Tray-তে লুকাও", bsPushButton, 438, 404, 100, 28, idBtnHide, fSmall)
+	child("STATIC", "কীভাবে: যেখানে লিখতে চাও cursor রাখো (browser / Notepad)।\nF9 চেপে ধরে বাংলা বলো, ছেড়ে দিলেই লেখা বসবে। English = F10।\nঅথবা একবার চাপো, বলো, আবার চাপো। Backup: Ctrl+Alt+B / Ctrl+Alt+E।\nWindow বন্ধ (X) করলে tray-তে চলতে থাকবে। পুরোপুরি বন্ধ: tray → Exit।",
+		ssLeft, 18, 416, 500, 78, 0, fSmall)
+
+	hChkTopmost = child("BUTTON", "Window সবসময় উপরে", bsAutoCheckBox, 18, 498, 200, 22, idChkTopmost, fSmall)
+	hChkBeep = child("BUTTON", "Beep শব্দ", bsAutoCheckBox, 228, 498, 110, 22, idChkBeep, fSmall)
+	child("BUTTON", "Log খোলো", bsPushButton, 348, 494, 82, 28, idBtnLog, fSmall)
+	child("BUTTON", "Tray-তে লুকাও", bsPushButton, 438, 494, 100, 28, idBtnHide, fSmall)
+	hChkAutostart = child("BUTTON", "Windows চালু হইলে automatic run", bsAutoCheckBox, 18, 530, 320, 24, idChkAutostart, fSmall)
+	child("BUTTON", "Desktop icon বানাও", bsPushButton, 348, 528, 170, 30, idBtnDesktop, fSmall)
 	if settingTopmost {
 		pSendMessageW.Call(hChkTopmost, bmSetCheck, 1, 0)
 	}
 	if settingBeep {
 		pSendMessageW.Call(hChkBeep, bmSetCheck, 1, 0)
+	}
+	if settingAutostart {
+		pSendMessageW.Call(hChkAutostart, bmSetCheck, 1, 0)
 	}
 }
 
@@ -1247,24 +1379,46 @@ func runDictation() {
 		}
 	}
 	demoMode = demo != ""
+	startInTray := false
+	for _, a := range os.Args {
+		if a == "--tray" || a == "--minimized" {
+			startInTray = true
+		}
+	}
 
 	if !demoMode {
 		pCreateMutexW.Call(0, 1, uintptr(unsafe.Pointer(u16("HexDictateSingleInstance"))))
 		if e, _, _ := pGetLastError.Call(); e == 183 {
+			// already running: just bring its window to front
 			if h, _, _ := pFindWindowW.Call(uintptr(unsafe.Pointer(u16("HexDictateWindow"))), 0); h != 0 {
 				pPostMessageW.Call(h, wmShowWindow, 0, 0)
 			}
-			pMessageBoxW.Call(0,
-				uintptr(unsafe.Pointer(u16("Hex Dictate আগেই চলতেছে — window-টা সামনে আনলাম।\nF9 = বাংলা, F10 = English।"))),
-				uintptr(unsafe.Pointer(u16("Hex Dictate"))), 0x40)
+			logLine("SINGLE-INSTANCE: already running, focused existing window")
 			return
 		}
 	}
 
+	if !demoMode {
+		// checkbox shows real registry state; first run turns it ON
+		if settingFirstRunDone {
+			settingAutostart = autostartEnabled()
+		}
+	}
 	createMainWindow()
-	pShowWindow.Call(hwndMain, swShow)
+	if startInTray && !demoMode {
+		logLine("START in tray (--tray)")
+	} else {
+		pShowWindow.Call(hwndMain, swShow)
+	}
 	trayIcon("Hex Dictate — F9 বাংলা / F10 English", "")
+	if startInTray && !demoMode {
+		trayBalloon("Hex Dictate tray-তে চালু হইছে। F9 বাংলা / F10 English — cursor যেখানে, লেখা সেখানে।")
+	}
 	refreshUI()
+	if !demoMode {
+		firstRunSetup()
+		refreshUI()
+	}
 	logLine("GUI shown demo=%q", demo)
 
 	if demoMode {
@@ -1280,8 +1434,18 @@ func runDictation() {
 			setTranscript("আসসালামু আলাইকুম বস আমি এখন থেকে শুধু বাংলা আর ইংরেজি ভাষায় স্পষ্টভাবে লিখবো")
 		case "error":
 			setStatus("কিছু শোনা যায় নাই", "F9 চেপে ধরে পুরা কথাটা বলো, তারপর ছাড়ো। বাংলা = F9, English = F10।")
-		default: // ready
+		case "models-none":
+			demoModelBn, demoModelEn = 0, 0
+			setStatus("Model download লাগবে", "নিচে Download button চাপো — progress window-তেই দেখাবে। একবারই হবে।")
+			refreshModels()
+		case "models-all":
+			demoModelBn, demoModelEn = 1, 1
+			setStatus("Ready — F9 বাংলা / F10 English", "দুইটা model-ই Available আছে ✓। Cursor যেখানে রাখবা লেখা সেখানে বসবে।")
+			refreshModels()
+		default: // ready: bn available, en not (both states visible)
+			demoModelBn, demoModelEn = 1, 0
 			setStatus("Ready — F9 বাংলা / F10 English", "Cursor যেখানে রাখবা লেখা সেখানে বসবে। F9 চেপে ধরে বলো, ছেড়ে দিলেই লেখা।")
+			refreshModels()
 		}
 	} else {
 		// keyboard hook: sees key DOWN and UP (hold + tap both work)

@@ -57,3 +57,24 @@ func TestRMSAndResample(t *testing.T) {
 		t.Fatalf("resampled len %d want ~16000", len(out))
 	}
 }
+
+func TestDesktopShortcutLNK(t *testing.T) {
+	data := buildLNK(`C:\Users\Boss\Downloads\hex-dictate.exe`, "",
+		`C:\Users\Boss\Downloads`, `C:\Users\Boss\Downloads\hex-dictate.exe`,
+		"Hex Dictate")
+	if len(data) < 76 || binary.LittleEndian.Uint32(data) != 0x4C {
+		t.Fatalf("bad lnk header")
+	}
+	if got := lnkTarget(data); got != `C:\Users\Boss\Downloads\hex-dictate.exe` {
+		t.Fatalf("lnk target %q", got)
+	}
+	// moved EXE detection: different target parses differently
+	moved := buildLNK(`D:\Apps\hex-dictate.exe`, "--tray", `D:\Apps`,
+		`D:\Apps\hex-dictate.exe`, "Hex Dictate")
+	if got := lnkTarget(moved); got != `D:\Apps\hex-dictate.exe` {
+		t.Fatalf("moved lnk target %q", got)
+	}
+	if lnkTarget([]byte("junk")) != "" {
+		t.Fatalf("junk should not parse")
+	}
+}
