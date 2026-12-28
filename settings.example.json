@@ -1,0 +1,10 @@
+{
+  "labs": {
+    "only_my_languages": true,
+    "auto_languages": ["bn", "en"]
+  },
+  "transcription": {
+    "model": "whisper_large_v3_turbo",
+    "language": "auto"
+  }
+}
