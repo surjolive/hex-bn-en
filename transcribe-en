@@ -1,0 +1,4 @@
+#!/bin/sh
+# English-only transcription (Hex + Parakeet Unified English, language forced to en).
+base=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec "$base/hex" transcribe --model parakeet_unified_en --language en "$@"

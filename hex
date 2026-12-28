@@ -1,0 +1,6 @@
+#!/bin/sh
+# Hex wrapper for Muse's cloud VM: keeps Hex's data in this directory.
+base=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+HEX_APPLICATION_SUPPORT_DIR=${HEX_APPLICATION_SUPPORT_DIR:-"$base/support"}
+export HEX_APPLICATION_SUPPORT_DIR
+exec "$base/bin/hex" "$@"

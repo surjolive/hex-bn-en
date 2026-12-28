@@ -1,0 +1,6 @@
+#!/bin/sh
+# Bengali-only transcription (Hex + imported Qwen3-ASR Bengali fine-tune).
+# This model is Bengali-only; its card says leave language on Auto
+# (forced bn is rejected by the engine), so we pass --language auto.
+base=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec "$base/hex" transcribe --model custom-908175e58af8184e --language auto "$@"
