@@ -201,11 +201,32 @@ const (
 	idBtnDlEn      = 2010
 	idBtnTest      = 2011
 	idBtnCancel    = 2012
+	idBtnMinimize  = 2013
+	idBtnExit      = 2014
+	idBtnHotBn     = 2015
+	idBtnHotEn     = 2016
+	idBtnMic       = 2017
+	idBtnPause     = 2018
+	idBtnRestart   = 2019
+	idBtnUpdate    = 2020
+	idBtnAbout     = 2021
+	idBtnLogFolder = 2022
+	idBtnModelDir  = 2023
+	idBtnDelModels = 2024
+	idBtnUninstall = 2025
 
-	menuOpen = 1000
-	menuBn   = 1001
-	menuEn   = 1002
-	menuExit = 1003
+	menuOpen      = 1000
+	menuBn        = 1001
+	menuEn        = 1002
+	menuExit      = 1003
+	menuPause     = 1004
+	menuSettings  = 1005
+	menuTest      = 1006
+	menuRestart   = 1007
+	menuUninstall = 1008
+	menuMinimize  = 1009
+	menuUpdate    = 1010
+	menuAbout     = 1011
 
 	cfUnicodeText = 13
 	gmemMoveable  = 0x0002
@@ -310,6 +331,10 @@ var (
 	settingBeep         = true
 	settingAutostart    = true // default ON (Boss: automatic run)
 	settingFirstRunDone = false
+	settingHotBn        = 0x78 // F9
+	settingHotEn        = 0x79 // F10
+	settingMic          = -1   // -1 = Windows default mic
+	settingPaused       = false
 )
 
 func loadSettings() {
@@ -331,6 +356,20 @@ func loadSettings() {
 			settingAutostart = kv[1] == "1"
 		case "firstrun":
 			settingFirstRunDone = kv[1] == "1"
+		case "hotbn":
+			fmt.Sscanf(kv[1], "%d", &settingHotBn)
+			if !validHotkey("bn", settingHotBn) {
+				settingHotBn = 0x78
+			}
+		case "hoten":
+			fmt.Sscanf(kv[1], "%d", &settingHotEn)
+			if !validHotkey("en", settingHotEn) {
+				settingHotEn = 0x79
+			}
+		case "mic":
+			fmt.Sscanf(kv[1], "%d", &settingMic)
+		case "paused":
+			settingPaused = kv[1] == "1"
 		}
 	}
 }
@@ -344,7 +383,9 @@ func saveSettings() {
 	}
 	os.WriteFile(filepath.Join(appDir(), "settings.ini"),
 		[]byte("topmost="+b(settingTopmost)+"\nbeep="+b(settingBeep)+
-			"\nautostart="+b(settingAutostart)+"\nfirstrun="+b(settingFirstRunDone)+"\n"), 0o644)
+			"\nautostart="+b(settingAutostart)+"\nfirstrun="+b(settingFirstRunDone)+
+			fmt.Sprintf("\nhotbn=%d\nhoten=%d\nmic=%d\npaused=%s\n",
+				settingHotBn, settingHotEn, settingMic, b(settingPaused))), 0o644)
 }
 
 func beep(freq, ms uintptr) {
@@ -619,8 +660,15 @@ func tryOpenMic() (*recSession, int) {
 		}
 		var h uintptr
 		r, _, _ := pWaveInOpen.Call(
-			uintptr(unsafe.Pointer(&h)), uintptr(0xFFFFFFFF), // WAVE_MAPPER
+			uintptr(unsafe.Pointer(&h)), micDeviceID(),
 			uintptr(unsafe.Pointer(&format)), 0, 0, 0)
+		if r != 0 && settingMic >= 0 {
+			// chosen mic gone/busy: fall back to Windows default
+			logLine("MIC chosen device %d failed code=%d, trying default", settingMic, r)
+			r, _, _ = pWaveInOpen.Call(
+				uintptr(unsafe.Pointer(&h)), uintptr(0xFFFFFFFF),
+				uintptr(unsafe.Pointer(&format)), 0, 0, 0)
+		}
 		if r == 0 {
 			logLine("MIC opened rate=%d ch=%d", f.rate, f.ch)
 			return &recSession{h: h, rate: f.rate, channels: f.ch, done: make(chan struct{})}, 0
@@ -994,6 +1042,11 @@ func foregroundTitle() string {
 
 // keyEvent is called (on the UI thread) for hotkey down/up.
 func keyEvent(lang string, down bool) {
+	if settingPaused && down {
+		beep(300, 120)
+		setStatus("Hotkey pause আছে", "Resume চাপলে আবার চলবে (window বা tray থেকে)।")
+		return
+	}
 	mu.Lock()
 	if down {
 		if keyDownState[lang] { // auto-repeat while held
@@ -1067,9 +1120,9 @@ func hookProc(code int32, wParam, lParam uintptr) uintptr {
 		if down || up {
 			lang := ""
 			switch ks.vkCode {
-			case vkF9:
+			case uint32(settingHotBn):
 				lang = "bn"
-			case vkF10:
+			case uint32(settingHotEn):
 				lang = "en"
 			case 'B', 'E':
 				ctrl, _, _ := pGetAsyncKeyState.Call(vkControl)
@@ -1397,11 +1450,25 @@ func trayRemove() {
 
 func showTrayMenu() {
 	menu, _, _ := pCreatePopupMenu.Call()
-	pAppendMenuW.Call(menu, 0, menuOpen, uintptr(unsafe.Pointer(u16("Open / খোলো"))))
-	pAppendMenuW.Call(menu, 0, menuBn, uintptr(unsafe.Pointer(u16("বাংলা বলো (F9)"))))
-	pAppendMenuW.Call(menu, 0, menuEn, uintptr(unsafe.Pointer(u16("Speak English (F10)"))))
-	pAppendMenuW.Call(menu, 0x800, 0, 0)
-	pAppendMenuW.Call(menu, 0, menuExit, uintptr(unsafe.Pointer(u16("Exit / পুরোপুরি বন্ধ করো"))))
+	add := func(id uintptr, label string) {
+		pAppendMenuW.Call(menu, 0, id, uintptr(unsafe.Pointer(u16(label))))
+	}
+	sep := func() { pAppendMenuW.Call(menu, 0x800, 0, 0) }
+	add(menuOpen, "Open / খোলো")
+	add(menuBn, "বাংলা বলো ("+keyName(settingHotBn)+")")
+	add(menuEn, "Speak English ("+keyName(settingHotEn)+")")
+	sep()
+	add(menuPause, pauseLabel())
+	add(menuSettings, "Settings / অপশন (window খোলো)")
+	add(menuTest, "Test করো (mic/model/engine)")
+	add(menuMinimize, "Minimize / taskbar-এ নামাও")
+	sep()
+	add(menuUpdate, "Update আছে কিনা দেখো")
+	add(menuAbout, "About / version "+appVersion)
+	add(menuRestart, "Restart / আবার চালু করো")
+	add(menuUninstall, "Uninstall / পুরোপুরি মুছে ফেলো")
+	sep()
+	add(menuExit, "Exit / পুরোপুরি বন্ধ করো (quit)")
 	var pt struct{ x, y int32 }
 	pGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 	pSetForegroundWindow.Call(hwndMain)
@@ -1597,13 +1664,38 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			r, _, _ := pSendMessageW.Call(hChkBeep, bmGetCheck, 0, 0)
 			settingBeep = r == 1
 			saveSettings()
-		case menuExit:
-			quitting = true
-			trayRemove()
-			if hookHandle != 0 {
-				pUnhookWindowsHookEx.Call(hookHandle)
-			}
-			pPostQuitMessage.Call(0)
+		case idBtnMinimize, menuMinimize:
+			showMainWindow()
+			minimizeToTaskbar()
+		case idBtnHotBn:
+			cycleHotkey("bn")
+		case idBtnHotEn:
+			cycleHotkey("en")
+		case idBtnMic:
+			cycleMic()
+		case idBtnPause, menuPause:
+			togglePause()
+		case menuSettings:
+			showMainWindow()
+		case menuTest:
+			showMainWindow()
+			selfTest()
+		case idBtnRestart, menuRestart:
+			restartApp()
+		case idBtnUpdate, menuUpdate:
+			checkUpdate()
+		case idBtnAbout, menuAbout:
+			aboutBox()
+		case idBtnLogFolder:
+			openFolder(appDir())
+		case idBtnModelDir:
+			openFolder(filepath.Join(appDir(), "models"))
+		case idBtnDelModels:
+			deleteModelsAction()
+		case idBtnUninstall, menuUninstall:
+			uninstallAction()
+		case idBtnExit, menuExit:
+			quitApp()
 		}
 		return 0
 	case wmTimer:
@@ -1686,18 +1778,18 @@ func createMainWindow() {
 	iccVal := icc{size: 8, flags: 0x20} // ICC_PROGRESS_CLASS
 	pInitCommonControlsEx.Call(uintptr(unsafe.Pointer(&iccVal)))
 
-	const W, H = 540, 648
+	const W, H = 560, 824
 	sw, _, _ := pGetSystemMetrics.Call(0)
 	sh, _, _ := pGetSystemMetrics.Call(1)
 	x := int(sw) - W - 24
-	y := int(sh) - H - 70
+	y := int(sh) - H - 48
 	if x < 0 {
 		x = 40
 	}
 	if y < 0 {
-		y = 40
+		y = 0
 	}
-	exStyle := uintptr(wsExToolWindow)
+	exStyle := uintptr(0) // normal window: taskbar button + minimize
 	if settingTopmost {
 		exStyle |= wsExTopmost
 	}
@@ -1713,39 +1805,56 @@ func createMainWindow() {
 	fNormal := makeFont(15, false)
 	fSmall := makeFont(13, false)
 
-	child("STATIC", "Hex Dictate — মুখে বলো, লেখা হবে", ssLeft, 18, 12, 500, 30, 0, fTitle)
-	hStatus = child("STATIC", uiTitle, ssLeft, 18, 48, 500, 28, 0, fStatus)
-	hDetail = child("STATIC", uiDetail, ssLeft, 18, 78, 500, 44, 0, fNormal)
-	hProgress = child("msctls_progress32", "", 0, 18, 124, 500, 20, 0, 0)
+	child("STATIC", "Hex Dictate — মুখে বলো, লেখা হবে", ssLeft, 18, 10, 524, 30, 0, fTitle)
+	hStatus = child("STATIC", uiTitle, ssLeft, 18, 42, 524, 28, 0, fStatus)
+	hDetail = child("STATIC", uiDetail, ssLeft, 18, 70, 524, 36, 0, fNormal)
+	hProgress = child("msctls_progress32", "", 0, 18, 108, 524, 18, 0, 0)
 	pSendMessageW.Call(hProgress, pbmSetRange, 0, uintptr(100<<16))
 	pShowWindow.Call(hProgress, swHide)
-	child("STATIC", "মাইক level (বললে bar নড়বে):", ssLeft, 18, 150, 500, 20, 0, fSmall)
-	hLevel = child("msctls_progress32", "", 0, 18, 172, 500, 16, 0, 0)
+	child("STATIC", "মাইক level (বললে bar নড়বে):", ssLeft, 18, 130, 524, 20, 0, fSmall)
+	hLevel = child("msctls_progress32", "", 0, 18, 150, 524, 16, 0, 0)
 	pSendMessageW.Call(hLevel, pbmSetRange, 0, uintptr(100<<16))
 
-	hBtnBn = child("BUTTON", "বাংলা বলো  (F9)", bsPushButton|wsTabStop, 18, 200, 245, 44, idBtnBn, fStatus)
-	hBtnEn = child("BUTTON", "Speak English  (F10)", bsPushButton|wsTabStop, 275, 200, 245, 44, idBtnEn, fStatus)
+	hBtnBn = child("BUTTON", "বাংলা বলো  (F9)", bsPushButton|wsTabStop, 18, 174, 262, 42, idBtnBn, fStatus)
+	hBtnEn = child("BUTTON", "Speak English  (F10)", bsPushButton|wsTabStop, 288, 174, 254, 42, idBtnEn, fStatus)
 
-	hTranscript = child("STATIC", "শেষ লেখা: "+uiTranscript, ssLeft|wsBorder, 18, 256, 500, 62, 0, fSmall)
+	hTranscript = child("STATIC", "শেষ লেখা: "+uiTranscript, ssLeft|wsBorder, 18, 224, 524, 50, 0, fSmall)
 
-	child("STATIC", "Model অবস্থা:", ssLeft, 18, 326, 200, 20, 0, fSmall)
-	hModelBn = child("STATIC", "বাংলা model: …", ssLeft, 18, 348, 340, 24, 0, fNormal)
-	hBtnDlBn = child("BUTTON", "Download করো", bsPushButton, 368, 346, 150, 28, idBtnDlBn, fSmall)
-	hModelEn = child("STATIC", "English model: …", ssLeft, 18, 382, 340, 24, 0, fNormal)
-	hBtnDlEn = child("BUTTON", "Download করো", bsPushButton, 368, 380, 150, 28, idBtnDlEn, fSmall)
+	child("STATIC", "Model অবস্থা:", ssLeft, 18, 282, 200, 20, 0, fSmall)
+	hModelBn = child("STATIC", "বাংলা model: …", ssLeft, 18, 302, 366, 24, 0, fNormal)
+	hBtnDlBn = child("BUTTON", "Download করো", bsPushButton, 392, 300, 150, 28, idBtnDlBn, fSmall)
+	hModelEn = child("STATIC", "English model: …", ssLeft, 18, 334, 366, 24, 0, fNormal)
+	hBtnDlEn = child("BUTTON", "Download করো", bsPushButton, 392, 332, 150, 28, idBtnDlEn, fSmall)
 
-	child("STATIC", "কীভাবে: যেখানে লিখতে চাও cursor রাখো (browser / Notepad)।\nF9 চেপে ধরে বাংলা বলো, ছেড়ে দিলেই লেখা বসবে। English = F10।\nঅথবা একবার চাপো, বলো, আবার চাপো। Backup: Ctrl+Alt+B / Ctrl+Alt+E।\nWindow বন্ধ (X) করলে tray-তে চলতে থাকবে। পুরোপুরি বন্ধ: tray → Exit।",
-		ssLeft, 18, 416, 500, 78, 0, fSmall)
+	child("STATIC", "কীভাবে: cursor রাখো যেখানে লিখতে চাও (browser / Notepad)।\nF9 ধরে বাংলা বলো, ছাড়লেই লেখা। English = F10।\nঅথবা একবার চাপো, বলো, আবার চাপো। Backup: Ctrl+Alt+B/E।\nX করলে tray-তে চলবে। পুরোপুরি বন্ধ: Exit।",
+		ssLeft, 18, 366, 524, 64, 0, fSmall)
 
-	hChkTopmost = child("BUTTON", "Window সবসময় উপরে", bsAutoCheckBox, 18, 498, 200, 22, idChkTopmost, fSmall)
-	hChkBeep = child("BUTTON", "Beep শব্দ", bsAutoCheckBox, 228, 498, 110, 22, idChkBeep, fSmall)
-	child("BUTTON", "Log খোলো", bsPushButton, 348, 494, 82, 28, idBtnLog, fSmall)
-	child("BUTTON", "Tray-তে লুকাও", bsPushButton, 438, 494, 100, 28, idBtnHide, fSmall)
-	hChkAutostart = child("BUTTON", "Windows চালু হইলে automatic run", bsAutoCheckBox, 18, 530, 320, 24, idChkAutostart, fSmall)
-	child("BUTTON", "Desktop icon বানাও", bsPushButton, 348, 528, 170, 30, idBtnDesktop, fSmall)
-	child("BUTTON", "Test করো (mic/model/engine)", bsPushButton|wsTabStop, 18, 566, 300, 40, idBtnTest, fStatus)
-	hBtnCancel = child("BUTTON", "Cancel / বাতিল", bsPushButton|wsTabStop, 330, 566, 190, 40, idBtnCancel, fStatus)
+	hChkTopmost = child("BUTTON", "Window সবসময় উপরে", bsAutoCheckBox, 18, 436, 200, 22, idChkTopmost, fSmall)
+	hChkBeep = child("BUTTON", "Beep শব্দ", bsAutoCheckBox, 228, 436, 110, 22, idChkBeep, fSmall)
+	child("BUTTON", "Log খোলো", bsPushButton, 348, 432, 82, 28, idBtnLog, fSmall)
+	child("BUTTON", "Tray-তে লুকাও", bsPushButton, 438, 432, 104, 28, idBtnHide, fSmall)
+	hChkAutostart = child("BUTTON", "Windows চালু হইলে automatic run", bsAutoCheckBox, 18, 466, 320, 24, idChkAutostart, fSmall)
+	child("BUTTON", "Desktop icon বানাও", bsPushButton, 348, 464, 194, 30, idBtnDesktop, fSmall)
+	child("BUTTON", "Test করো (mic/model/engine)", bsPushButton|wsTabStop, 18, 500, 300, 38, idBtnTest, fStatus)
+	hBtnCancel = child("BUTTON", "Cancel / বাতিল", bsPushButton|wsTabStop, 330, 500, 212, 38, idBtnCancel, fStatus)
 	pEnableWindow.Call(hBtnCancel, 0)
+
+	// --- Boss's extra options (2026-12-29) ---
+	child("STATIC", "অপশন / Options:", ssLeft, 18, 546, 300, 20, 0, fStatus)
+	hBtnMinimize = child("BUTTON", "Minimize (taskbar)", bsPushButton, 18, 570, 168, 30, idBtnMinimize, fSmall)
+	child("BUTTON", "Tray-তে minimize", bsPushButton, 194, 570, 168, 30, idBtnHide, fSmall)
+	hBtnExit = child("BUTTON", "Exit / পুরোপুরি বন্ধ", bsPushButton, 370, 570, 172, 30, idBtnExit, fSmall)
+	hBtnHotBn = child("BUTTON", "বাংলা key: F9 (বদলাও)", bsPushButton, 18, 604, 262, 30, idBtnHotBn, fSmall)
+	hBtnHotEn = child("BUTTON", "English key: F10 (change)", bsPushButton, 288, 604, 254, 30, idBtnHotEn, fSmall)
+	hBtnMic = child("BUTTON", "🎤 Mic: Default (বদলাও)", bsPushButton, 18, 638, 340, 30, idBtnMic, fSmall)
+	hBtnPause = child("BUTTON", pauseLabel(), bsPushButton, 366, 638, 176, 30, idBtnPause, fSmall)
+	hBtnLogFolder = child("BUTTON", "Log folder খোলো", bsPushButton, 18, 672, 168, 30, idBtnLogFolder, fSmall)
+	hBtnModelDir = child("BUTTON", "Model folder খোলো", bsPushButton, 194, 672, 168, 30, idBtnModelDir, fSmall)
+	hBtnDelModels = child("BUTTON", "Model মুছো", bsPushButton, 370, 672, 172, 30, idBtnDelModels, fSmall)
+	hBtnUpdate = child("BUTTON", "Update দেখো", bsPushButton, 18, 706, 168, 30, idBtnUpdate, fSmall)
+	hBtnAbout = child("BUTTON", "About / v"+appVersion, bsPushButton, 194, 706, 168, 30, idBtnAbout, fSmall)
+	hBtnRestart = child("BUTTON", "Restart / আবার চালু", bsPushButton, 370, 706, 172, 30, idBtnRestart, fSmall)
+	hBtnUninstall = child("BUTTON", "🗑 Uninstall / পুরোপুরি মুছে ফেলো", bsPushButton, 18, 740, 524, 32, idBtnUninstall, fNormal)
 	if settingTopmost {
 		pSendMessageW.Call(hChkTopmost, bmSetCheck, 1, 0)
 	}
@@ -1755,11 +1864,26 @@ func createMainWindow() {
 	if settingAutostart {
 		pSendMessageW.Call(hChkAutostart, bmSetCheck, 1, 0)
 	}
+	refreshOptionLabels()
 }
 
 func runDictation() {
 	loadSettings()
 	installStatusHooks()
+
+	// --uninstall (Windows Apps list / shortcut): confirm + cleanup
+	// + self-delete, without starting the GUI or the single-instance
+	// mutex (a running copy must not block uninstall).
+	for _, a := range os.Args {
+		if a == "--uninstall" {
+			proceed, keepModels := confirmUninstall()
+			if !proceed {
+				return
+			}
+			performUninstall(keepModels, true)
+			return
+		}
+	}
 
 	// --demo <state>: show GUI in a given state (screenshots/tests)
 	demo := ""
@@ -1776,9 +1900,34 @@ func runDictation() {
 		}
 	}
 
+	restartWait := false
+	for _, a := range os.Args {
+		if a == "--restart-wait" {
+			restartWait = true
+		}
+	}
 	if !demoMode {
-		pCreateMutexW.Call(0, 1, uintptr(unsafe.Pointer(u16("HexDictateSingleInstance"))))
-		if e, _, _ := pGetLastError.Call(); e == 183 {
+		// Restart: old copy is quitting; wait for its mutex to free
+		// instead of focusing it and dying.
+		for attempt := 0; ; attempt++ {
+			h, _, _ := pCreateMutexW.Call(0, 1, uintptr(unsafe.Pointer(u16("HexDictateSingleInstance"))))
+			e, _, _ := pGetLastError.Call()
+			if e != 183 {
+				break
+			}
+			if !restartWait || attempt >= 50 {
+				if h != 0 {
+					pCloseHandle.Call(h)
+				}
+				_ = e
+				break
+			}
+			if h != 0 {
+				pCloseHandle.Call(h)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if e, _, _ := pGetLastError.Call(); e == 183 && !restartWait {
 			// already running: just bring its window to front
 			if h, _, _ := pFindWindowW.Call(uintptr(unsafe.Pointer(u16("HexDictateWindow"))), 0); h != 0 {
 				pPostMessageW.Call(h, wmShowWindow, 0, 0)
@@ -1809,6 +1958,7 @@ func runDictation() {
 	if !demoMode {
 		go func() { // never block the message pump at startup
 			firstRunSetup()
+			registerUninstallEntry() // Windows Apps list entry
 			postUI(wmStatusUpdate)
 		}()
 	}
@@ -1840,11 +1990,17 @@ func runDictation() {
 			demoModelBn, demoModelEn = 1, 1
 			setStatus("Ready — F9 বাংলা / F10 English", "দুইটা model-ই Available আছে ✓। Cursor যেখানে রাখবা লেখা সেখানে বসবে।")
 			refreshModels()
+		case "options":
+			demoModelBn, demoModelEn = 1, 1
+			setStatus("Ready — F9 বাংলা / F10 English", "সব অপশন নিচে: minimize, tray, hotkey/mic বদলানো, pause, restart, update, uninstall।")
+			refreshModels()
+			refreshOptionLabels()
 		default: // ready: bn available, en not (both states visible)
 			demoModelBn, demoModelEn = 1, 0
 			setStatus("Ready — F9 বাংলা / F10 English", "Cursor যেখানে রাখবা লেখা সেখানে বসবে। F9 চেপে ধরে বলো, ছেড়ে দিলেই লেখা।")
 			refreshModels()
 		}
+		redrawAll()
 	} else {
 		// keyboard hook: sees key DOWN and UP (hold + tap both work)
 		hInst, _, _ := pGetModuleHandleW.Call(0)
@@ -1852,8 +2008,8 @@ func runDictation() {
 		hookHandle = h
 		if h == 0 {
 			logLine("HOOK failed, falling back to RegisterHotKey toggle")
-			pRegisterHotKey.Call(hwndMain, hotBn, modNoRepeat, vkF9)
-			pRegisterHotKey.Call(hwndMain, hotEn, modNoRepeat, vkF10)
+			pRegisterHotKey.Call(hwndMain, hotBn, modNoRepeat, uintptr(settingHotBn))
+			pRegisterHotKey.Call(hwndMain, hotEn, modNoRepeat, uintptr(settingHotEn))
 			pRegisterHotKey.Call(hwndMain, hotBnAlt, modControl|modAlt|modNoRepeat, 'B')
 			pRegisterHotKey.Call(hwndMain, hotEnAlt, modControl|modAlt|modNoRepeat, 'E')
 		} else {

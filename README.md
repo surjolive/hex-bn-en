@@ -24,6 +24,19 @@ button, mic level bar, recording status, শেষ লেখা, settings। Win
 - Download: Releases থেকে `hex-dictate.exe`। বিস্তারিত:
   [`windows-dictate/`](windows-dictate/README.md)
 
+- **সব অপশন (v1.1.0, 2026-12-29):** Minimize (taskbar) + Tray-তে
+  minimize + Exit button; tray right-click-এ Open, বাংলা, English,
+  Hotkey pause/resume, Settings, Test করো, Minimize, Update, About,
+  Restart, Uninstall, Exit। Window-তে hotkey বদলানো (বাংলা
+  F9/F8/F7/F6, English F10/F11/F12/F5), mic বেছে নেওয়া, Log/Model
+  folder খোলা, Model মুছে জায়গা খালি করা, Update check (GitHub
+  release), About/version। **Uninstall:** window/tray থেকে অথবা
+  Windows Settings → Apps → Hex Dictate → Uninstall; confirm dialog-এ
+  কী কী মুছবে দেখায়, model রাখা/মোছা বেছে নেওয়া যায়; desktop icon,
+  autostart, settings/log, Apps entry আর exe নিজেই মুছে যায়।
+
+![All options](docs/hex-dictate-gui-options.png)
+
 ![Hex Dictate GUI ready](docs/hex-dictate-gui-ready.png)
 
 ![Recording with mic level](docs/hex-dictate-gui-recording.png)

@@ -217,3 +217,97 @@ func TestHeartbeatDuringSlowJob(t *testing.T) {
 		}
 	}
 }
+
+// --- Extra options tests (2026-12-29: minimize/tray/uninstall/…) ---
+
+func TestHotkeyCycleNoCollision(t *testing.T) {
+	if keyName(0x78) != "F9" || keyName(0x79) != "F10" {
+		t.Fatal("key names wrong")
+	}
+	bn, en := 0x78, 0x79
+	for i := 0; i < 8; i++ {
+		bn = nextHotkey("bn", bn)
+		en = nextHotkey("en", en)
+		if bn == en {
+			t.Fatalf("hotkeys collided at %s", keyName(bn))
+		}
+		if !validHotkey("bn", bn) || !validHotkey("en", en) {
+			t.Fatal("cycled to invalid key")
+		}
+	}
+	if nextHotkey("bn", 0x78) != 0x77 || nextHotkey("en", 0x7B) != 0x74 {
+		t.Fatal("cycle order wrong")
+	}
+	if validHotkey("bn", 0x79) {
+		t.Fatal("F10 must not be a Bengali choice")
+	}
+}
+
+func TestCompareVersions(t *testing.T) {
+	if compareVersions("v1.1.0", "1.0.0") != 1 || compareVersions("v1.0.0", "1.1.0") != -1 ||
+		compareVersions("v1.1.0", "1.1.0") != 0 || compareVersions("v2", "1.9.9") != 1 {
+		t.Fatal("version compare wrong")
+	}
+}
+
+func TestUninstallCleanupKeepModels(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "models"), 0o755)
+	os.WriteFile(filepath.Join(dir, "settings.ini"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(dir, "hex-dictate.log"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(dir, "transcribe-cli.exe"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(dir, "models", "bn.gguf"), []byte("model"), 0o644)
+	os.WriteFile(filepath.Join(dir, "models", "en.gguf.part"), []byte("part"), 0o644)
+	removed, err := cleanupAppDir(dir, true)
+	if err != nil || len(removed) < 4 {
+		t.Fatalf("cleanup keep-models removed=%v err=%v", removed, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "models", "bn.gguf")); err != nil {
+		t.Fatal("kept model was deleted")
+	}
+	for _, gone := range []string{"settings.ini", "hex-dictate.log", "transcribe-cli.exe",
+		filepath.Join("models", "en.gguf.part")} {
+		if _, err := os.Stat(filepath.Join(dir, gone)); !os.IsNotExist(err) {
+			t.Fatalf("%s should be removed", gone)
+		}
+	}
+	// full uninstall removes models + dir
+	if _, err := cleanupAppDir(dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("app dir should be gone after full uninstall")
+	}
+	plan := uninstallPlan(true)
+	if len(plan) != 6 || !strings.Contains(plan[5], "থাকবে") {
+		t.Fatalf("plan keep-models wrong: %v", plan)
+	}
+	if !strings.Contains(uninstallPlan(false)[5], "মুছে যাবে") {
+		t.Fatal("plan delete-models wrong")
+	}
+}
+
+func TestDeleteModelsAndSelfDeleteBatch(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "models"), 0o755)
+	os.WriteFile(filepath.Join(dir, "models", "a.gguf"), make([]byte, 1000), 0o644)
+	os.WriteFile(filepath.Join(dir, "settings.ini"), []byte("keep"), 0o644)
+	freed, err := deleteModelFiles(dir)
+	if err != nil || freed != 1000 {
+		t.Fatalf("freed=%d err=%v", freed, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "settings.ini")); err != nil {
+		t.Fatal("delete-models must keep settings")
+	}
+	bat := selfDeleteBatch(`C:\Users\Boss\Downloads\hex-dictate.exe`,
+		`C:\Users\Boss\AppData\Local\hex-bn-en`, true)
+	for _, want := range []string{`del /f /q "C:\Users\Boss\Downloads\hex-dictate.exe"`,
+		`rmdir /s /q "C:\Users\Boss\AppData\Local\hex-bn-en"`, `del /f /q "%~f0"`} {
+		if !strings.Contains(bat, want) {
+			t.Fatalf("batch missing %q:\n%s", want, bat)
+		}
+	}
+	if strings.Contains(selfDeleteBatch(`C:\a\hex-dictate.exe`, `C:\b`, false), "rmdir") {
+		t.Fatal("keep-models batch must not rmdir app dir")
+	}
+}

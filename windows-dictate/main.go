@@ -135,6 +135,16 @@ func initLog() string {
 	return first
 }
 
+// closeLogFiles releases log handles so uninstall can delete them.
+func closeLogFiles() {
+	logMu.Lock()
+	defer logMu.Unlock()
+	for _, f := range logFiles {
+		f.Close()
+	}
+	logFiles = nil
+}
+
 func logLine(format string, args ...any) {
 	logMu.Lock()
 	defer logMu.Unlock()

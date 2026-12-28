@@ -48,6 +48,24 @@ work. Real quit: tray icon right-click → Exit.
     না থাকলে পাশে "Download করো" button (progress window-তেই);
     থাকলে button disabled "Ready ✓" — download লাগবে না।
 
+13. **সব অপশন (v1.1.0):** Window-তে Minimize (taskbar), Tray-তে
+    minimize, Exit / পুরোপুরি বন্ধ button। Tray icon right-click:
+    Open, বাংলা, English, Hotkey pause/resume, Settings, Test করো,
+    Minimize, Update, About, Restart, Uninstall, Exit। Hotkey
+    বদলানো যায় (বাংলা F9/F8/F7/F6, English F10/F11/F12/F5 — button
+    চাপলেই পরেরটা), mic বেছে নেওয়া যায় (Default বা নির্দিষ্ট mic),
+    Log folder / Model folder খোলা যায়, Model মুছে ~1.6 GB জায়গা
+    খালি করা যায়, Update check GitHub release দেখে, About-এ
+    version/credit।
+14. **Uninstall:** window-র লালচে Uninstall button, tray menu, অথবা
+    Windows Settings → Apps → "Hex Dictate" → Uninstall। Confirm
+    dialog-এ কী কী মুছবে লেখা থাকে: desktop icon, autostart,
+    settings/log/engine, Apps entry, আর exe file নিজেই। Model
+    রাখবেন (Yes/No বেছে নিন — No দিলে model থাকবে, আবার install
+    করলে download লাগবে না; Yes দিলে model-সহ সব মুছবে)।
+
+![All options](../docs/hex-dictate-gui-options.png)
+
 Model থাকে `%LOCALAPPDATA%\hex-bn-en\models`-এ (hex-bn-en.exe-র সাথে
 shared)। একবারে সর্বোচ্চ ~2 মিনিট; ছোট বাক্যে বললে spelling সবচেয়ে
 পরিষ্কার। Bengali model-এ punctuation আসে না। নাম/সংখ্যা/শোরগোলে মাঝে
