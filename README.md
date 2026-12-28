@@ -44,6 +44,19 @@ English sample — every word correct; only casing/punctuation differed.
 Clear speech is near-perfect, but names/numbers/noisy audio can still be
 misspelled — no model guarantees zero spelling misses.
 
+
+## Windows EXE
+
+`hex-bn-en.exe` (Windows 10/11, 64-bit, ~12 MB) — double-click, pick an
+audio file, choose Bengali or English. First run downloads the model once
+(Bengali ~850 MB / English ~731 MB), then works offline. Result is shown,
+saved as `.txt`, and copied to the clipboard. Source + build steps:
+[`windows/`](windows/README.md). Get the exe from Releases.
+
+![Bengali transcription](docs/screenshot-bn.png)
+
+![English transcription](docs/screenshot-en.png)
+
 ## Credits
 - Hex: https://github.com/anomalyco/hex (all Hex code/binaries belong to
   its authors; get Hex from there)
