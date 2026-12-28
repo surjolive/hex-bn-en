@@ -1,57 +1,85 @@
-# hex-dictate.exe — LIVE DICTATION (বাংলা + English)
+# hex-dictate.exe — GUI LIVE DICTATION software (বাংলা + English)
+
+Proper Windows GUI software — **no CMD/console window**. Everything is
+inside the software window: model download progress bar, বাংলা/English
+buttons, mic level bar, recording/transcribing status, last transcript,
+hotkey help, settings (always-on-top, beep). Closing the window (X)
+**minimizes to the system tray** and it keeps running — hotkeys still
+work. Real quit: tray icon right-click → Exit.
 
 মুখে বলুন, লেখা cursor-এর জায়গায় বসে যাবে — browser, Notepad,
-যেকোনো জায়গায়। Speak, and the text is typed wherever your cursor is:
-browser, Notepad, anywhere on Windows 10/11 (64-bit).
+যেকোনো জায়গায়। Speak, and the text is typed wherever your cursor is.
 
 ## ব্যবহার / How to use
 1. `hex-dictate.exe` double-click করুন (Releases থেকে download করুন)।
    SmartScreen warning দিলে "More info → Run anyway"।
-2. যেখানে লিখতে চান সেখানে cursor রাখুন (browser / Notepad / যেকোনো app)।
-3. **F9** চাপুন → বাংলা বলুন → আবার **F9** চাপুন → লেখা ওখানেই বসে যাবে।
-4. **F10** চাপুন → Speak English → আবার **F10** → text appears at cursor.
-5. Backup key: **Ctrl+Alt+B** = বাংলা, **Ctrl+Alt+E** = English
-   (F9/F10 অন্য app নিয়ে নিলে এগুলো কাজ করবে)।
-6. Tray icon (ঘড়ির পাশে) right-click = menu / Exit.
-   Console window minimize করে রাখতে পারেন।
+2. প্রথমবার বাংলা model window-র ভিতরে progress barসহ download হবে
+   (~850 MB, একবারই, মাঝপথে থামলে resume হবে)। "Ready" দেখালে তৈরি।
+   English model (~731 MB) প্রথম F10 ব্যবহারে download হবে।
+3. যেখানে লিখতে চান সেখানে cursor রাখুন (browser / Notepad / যেকোনো app)।
+4. **F9 চেপে ধরে বাংলা বলুন, ছেড়ে দিলেই লেখা বসবে** (hold-to-talk)।
+   অথবা F9 একবার চাপুন → বলুন → আবার F9 চাপুন (toggle)। দুইটাই কাজ করে।
+5. **F10** = English, একইভাবে hold বা toggle।
+6. Backup key: **Ctrl+Alt+B** = বাংলা, **Ctrl+Alt+E** = English
+   (laptop-এ F9/F10-এ Fn লাগলে এগুলো ব্যবহার করুন)। Window-র
+   বাংলা/English button দিয়েও বলা যায়।
+7. বলার সময় window-র mic level bar নড়বে — না নড়লে mic mute/permission
+   দেখুন (Settings → Privacy & security → Microphone → ON)।
+8. কিছু শোনা না গেলে window-তে message দেখাবে। লেখা cursor-এ না বসলে
+   clipboard-এ থাকে — Ctrl+V চাপুন। শেষ লেখা window-তেই দেখা যায়।
+9. Window বন্ধ (X) = tray-তে minimize, চলতে থাকে। Tray right-click:
+   Open / বাংলা / English / Exit।
 
-প্রথমবার কোনো ভাষা ব্যবহার করলে সেই ভাষার model একবার download হবে
-(বাংলা ~850 MB / English ~731 MB, checksum যাচাইসহ), তারপর offline-ই চলবে।
-Model থাকে `%LOCALAPPDATA%\hex-bn-en\models`-এ (hex-bn-en.exe-র সাথে shared,
-আগে download করা থাকলে আবার নামবে না)।
+Model থাকে `%LOCALAPPDATA%\hex-bn-en\models`-এ (hex-bn-en.exe-র সাথে
+shared)। একবারে সর্বোচ্চ ~2 মিনিট; ছোট বাক্যে বললে spelling সবচেয়ে
+পরিষ্কার। Bengali model-এ punctuation আসে না। নাম/সংখ্যা/শোরগোলে মাঝে
+মাঝে ভুল হতে পারে — কোনো model-ই 100% spelling guarantee দেয় না।
+সমস্যা হলে exe-র পাশের `hex-dictate.log` দেখুন (window-র "Log খোলো")।
 
-একবারে সর্বোচ্চ ~2 মিনিট বলা যাবে; ছোট ছোট বাক্যে বললে সবচেয়ে পরিষ্কার
-spelling আসে। Bengali model-এ punctuation আসে না। নাম/সংখ্যা/শোরগোলে
-মাঝে মাঝে ভুল হতে পারে — কোনো model-ই 100% spelling guarantee দেয় না।
-Microphone permission লাগবে: Settings → Privacy → Microphone।
+## Screenshots
+![Ready](../docs/hex-dictate-gui-ready.png)
+![Recording](../docs/hex-dictate-gui-recording.png)
+![Download](../docs/hex-dictate-gui-download.png)
+![Done](../docs/hex-dictate-gui-done.png)
 
 ## How it works
-- Global hotkey (RegisterHotKey) → microphone recording (winmm waveIn,
-  16 kHz mono) → embedded [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp)
-  engine (MIT) → transcript pasted at the cursor via clipboard + Ctrl+V
-  (your previous clipboard text is restored afterwards).
+- GUI-subsystem exe (no console), Win32 window + tray icon, stdlib-only
+  Go, no cgo. Low-level keyboard hook sees key down AND up, so both
+  hold-to-talk and tap-to-toggle work; F9/F10 are swallowed so they
+  don't trigger app menus.
+- Microphone: winmm waveIn, multi-buffer (100 ms) with live level meter,
+  format fallback (16k/44.1k/48k, mono/stereo) converted to 16 kHz mono.
+  Silent/too-quiet audio is rejected with a clear message instead of
+  pasting nothing (or hallucinated text).
+- Embedded transcribe.cpp engine (MIT, handy-computer); transcript
+  pasted at the cursor via clipboard + Ctrl+V (previous clipboard
+  restored). Empty transcript in one language tries the other model.
 - Bengali model: sheikhmufrad/Qwen3-ASR-0.6B-Bengali-GGUF (Apache-2.0).
-- English model: handy-computer/parakeet-unified-en-0.6b-gguf (Apache-2.0).
-- Wrapper: Go, stdlib only (`main.go`, `dictate_windows.go`), no cgo.
-- Beeps: high = recording started, mid = writing, higher = done,
-  low = error. Tray tooltip shows the current state.
+  English model: handy-computer/parakeet-unified-en-0.6b-gguf
+  (Apache-2.0). Both SHA-256 checksum-verified after download.
+- Beeps: high = recording, mid = writing, double-high = done,
+  low/double = error/nothing heard. Logged to `hex-dictate.log`.
 
-## Verified test (2026-12-28, same code + same engine/models)
-- Bengali sample → "আসসালামু আলাইকুম বস আমি এখন থেকে শুধু বাংলা আর
-  ইংরেজি ভাষায় স্পষ্টভাবে লিখবো আজ ঢাকার আবহাওয়া খুব সুন্দর আর আমরা
-  একসাথে কাজ করবো" — every word correct.
-- English sample → "Hello boss! From now on I will transcribe only
-  Bengali and English. Clearly and with correct spelling, the weather
-  in Dhaka is beautiful today." — every word correct.
-- `--test <file.wav> <bn|en>` mode runs that same transcription path.
-- Honest limit: hotkey/mic/paste were cross-compiled and code-reviewed
-  from Linux; they still need one real-Windows confirmation by the user.
+## Tested first, then uploaded (2026-12-29)
+- Unit tests (`logic_test.go`): hold-to-talk, tap-toggle, auto-repeat,
+  busy, RMS, resample — pass.
+- Real EXE under Wine, `--test` through the same pipeline:
+  - Bengali → "আসসালামু আলাইকুম বস আমি এখন থেকে শুধু বাংলা আর ইংরেজি
+    ভাষায় স্পষ্টভাবে লিখবো আজ ঢাকার আবহাওয়া খুব সুন্দর আর আমরা একসাথে
+    কাজ করবো" — every word correct.
+  - English → "Hello boss. From now on I will transcribe only Bengali
+    and English. Clearly and with correct spelling, the weather in
+    Dhaka is beautiful today." — every word correct.
+  - Silence: Bengali model alone hallucinates on silence, so the app
+    gates on mic level and shows a clear message instead.
+- GUI window run under Wine + screenshots above. PE subsystem = GUI.
+- Honest limit: real-Windows mic/hook/paste need the user's one
+  confirmation on his PC; the log shows exactly what happened.
 
 ## Build
 ```sh
-# engine: see ../windows/README.md (transcribe-cli.exe into engine/)
-GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o hex-dictate.exe .
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H windowsgui" -o hex-dictate.exe .
+go test ./...
 ```
 
-Unsigned exe: Windows SmartScreen may warn on first run —
-"More info" → "Run anyway".
+Unsigned exe: SmartScreen may warn — "More info" → "Run anyway".

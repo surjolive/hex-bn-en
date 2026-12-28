@@ -1,26 +1,36 @@
 # Hex BN+EN — Bengali + English LIVE DICTATION (মুখে বলুন, লেখা হবে)
 
-## 🎙️ hex-dictate.exe — মুখে বলুন, cursor-এর জায়গায় লেখা বসবে
+## 🎙️ hex-dictate.exe — GUI software, মুখে বলুন, cursor-এর জায়গায় লেখা বসবে
 
-Windows 10/11 (64-bit)-এ **live dictation**: browser, Notepad, যেকোনো
-জায়গায় cursor রেখে key চাপুন, কথা বলুন, আবার key চাপুন — লেখা ওখানেই
-বসে যাবে। শুধু **বাংলা + English**, পরিষ্কার spelling।
+Windows 10/11 (64-bit)-এর proper **GUI software** (কোনো CMD/console না):
+সবকিছু software window-র ভিতরে — model download progress bar, বাংলা/English
+button, mic level bar, recording status, শেষ লেখা, settings। Window বন্ধ (X)
+করলে **system tray-তে minimize** হয়ে চলতে থাকে, hotkey কাজ করে; পুরোপুরি
+বন্ধ করতে tray icon right-click → Exit। শুধু **বাংলা + English**।
 
-- **F9** = বাংলা বলুন (আবার F9 = শেষ) · **F10** = Speak English (F10 again = done)
-- Backup: **Ctrl+Alt+B** = বাংলা · **Ctrl+Alt+E** = English
-- Tray icon right-click = menu/Exit; beep শুনলেই বুঝবেন recording শুরু/শেষ
-- প্রথমবার model একবার download (বাংলা ~850 MB / English ~731 MB,
-  checksumসহ), তারপর offline। SmartScreen warning দিলে
-  "More info → Run anyway"।
+- **F9 চেপে ধরে বাংলা বলুন, ছেড়ে দিলেই লেখা** (hold-to-talk) — অথবা
+  F9 একবার চাপুন, বলুন, আবার F9 চাপুন (toggle)। দুইটাই কাজ করে।
+- **F10** = English (hold বা toggle)। Backup: **Ctrl+Alt+B / Ctrl+Alt+E**,
+  অথবা window-র button।
+- প্রথমবার বাংলা model window-র ভিতরেই progress barসহ download হয়
+  (~850 MB, একবারই, resumable, checksumসহ); English (~731 MB) প্রথম
+  F10-এ। তারপর offline। SmartScreen warning দিলে "More info → Run anyway"।
+- কিছু শোনা না গেলে window-তে পরিষ্কার message দেখাবে; লেখা না বসলে
+  clipboard-এ থাকবে, Ctrl+V চাপলেই হবে। Log: exe-র পাশে `hex-dictate.log`।
 - Download: Releases থেকে `hex-dictate.exe`। বিস্তারিত:
   [`windows-dictate/`](windows-dictate/README.md)
 
-![Bengali dictation](docs/hex-dictate-screenshot-bn.png)
+![Hex Dictate GUI ready](docs/hex-dictate-gui-ready.png)
 
-![English dictation](docs/hex-dictate-screenshot-en.png)
+![Recording with mic level](docs/hex-dictate-gui-recording.png)
 
-Verified 2026-12-28 (same code/engine/models): Bengali and English test
-speech transcribed with every word correct. Clear speech is near-perfect;
+![Model download progress](docs/hex-dictate-gui-download.png)
+
+![Text pasted at cursor](docs/hex-dictate-gui-done.png)
+
+Tested first, then uploaded (2026-12-29): GUI build run under Wine,
+hold/toggle logic unit-tested, Bengali and English test speech through
+the real EXE transcribed with every word correct. Clear speech is near-perfect;
 names/numbers/noise can still miss — no model guarantees 100% spelling.
 
 ---
