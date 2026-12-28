@@ -35,6 +35,14 @@ button, mic level bar, recording status, শেষ লেখা, settings। Win
 ![Model available / not available](docs/hex-dictate-gui-models.png)
 
 ![App icon](docs/hex-dictate-icon-preview.png)
+![Self-test](docs/hex-dictate-gui-selftest.png)
+
+Not Responding fix (2026-12-29): সব ভারী কাজ background-এ (window
+কখনো freeze হবে না), engine timeout + Cancel button, model নষ্ট
+হইলে নিজে ধরে আবার download, আর "Test করো" self-test button
+(mic/model/engine যাচাই)। Server-এ fresh state-এ app দিয়াই model
+download (বাংলা 850MB resumeসহ ~4.9 মিনিট, English 731MB ~4.9
+মিনিট, checksum ঠিক) তারপর বাংলা+English transcription test করা।
 
 Tested first, then uploaded (2026-12-29): GUI build run under Wine,
 hold/toggle logic unit-tested, Bengali and English test speech through

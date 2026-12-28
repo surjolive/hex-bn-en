@@ -37,7 +37,13 @@ work. Real quit: tray icon right-click → Exit.
     আছে। Icon-এ click করলে চলমান software-এর window-ই সামনে আসবে,
     দ্বিতীয় copy চালু হবে না। EXE অন্য জায়গায় সরালে shortcut/auto-run
     নিজে নিজে update হবে।
-11. **Model অবস্থা:** window-তে দুই model-এর জন্যই দেখাবে
+11. **সমস্যা হইলে "Test করো" button** চাপুন — mic, model
+    (Available আছে/নাই + checksum), engine, নমুনা বাংলা লেখা —
+    কোনটা ✓ কোনটা ✗ window-তেই দেখাবে। **Cancel button** দিয়ে
+    download/লেখা বানানো যেকোনো সময় থামানো যায়; window কখনো
+    "Not Responding" হবে না — সব ভারী কাজ background-এ, timer
+    চলতে থাকে।
+12. **Model অবস্থা:** window-তে দুই model-এর জন্যই দেখাবে
     "বাংলা model: Available আছে ✓ (ready)" অথবা "Available নাই"।
     না থাকলে পাশে "Download করো" button (progress window-তেই);
     থাকলে button disabled "Ready ✓" — download লাগবে না।
@@ -56,6 +62,7 @@ shared)। একবারে সর্বোচ্চ ~2 মিনিট; ছ�
 ![Model available / not available](../docs/hex-dictate-gui-models.png)
 ![No models yet — Download buttons](../docs/hex-dictate-gui-models-none.png)
 ![App icon](../docs/hex-dictate-icon-preview.png)
+![Self-test](../docs/hex-dictate-gui-selftest.png)
 
 ## How it works
 - GUI-subsystem exe (no console), Win32 window + tray icon, stdlib-only
@@ -74,6 +81,23 @@ shared)। একবারে সর্বোচ্চ ~2 মিনিট; ছ�
   (Apache-2.0). Both SHA-256 checksum-verified after download.
 - Beeps: high = recording, mid = writing, double-high = done,
   low/double = error/nothing heard. Logged to `hex-dictate.log`.
+
+## Not-Responding fix (2026-12-29, Boss's real-Windows report)
+Boss: model download-এর পর app "Not Responding", voice-এ কিছু হয় না।
+Causes: mic open/stop sleeps ran on the UI thread (froze the pump,
+Windows can kill the keyboard hook -> F9 dead), engine transcription
+had NO timeout (a hang = busy forever), download had no stall
+timeout, corrupt/partial model counted as available.
+Fixes: all heavy work in worker goroutines (mic, download, verify,
+transcription, first-run setup); engine timeout + Cancel kills it;
+download stall watchdog + resume; model size+GGUF magic check,
+corrupt file moved aside for re-download; mic no-frames watchdog;
+UI heartbeat timer + periodic hook re-install; level/tray update
+coalescing; log in BOTH exe folder and %LOCALAPPDATA%; built-in
+"Test করো" self-test (mic/model SHA/engine/sample transcription).
+Server fresh-state run before upload: model downloaded through the
+app itself (resume after interruption verified), then bn+en
+transcription — see root README test notes.
 
 ## Tested first, then uploaded (2026-12-29)
 - Unit tests (`logic_test.go`): hold-to-talk, tap-toggle, auto-repeat,

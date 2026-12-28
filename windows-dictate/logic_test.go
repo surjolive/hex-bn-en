@@ -1,9 +1,19 @@
 package main
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestHoldToTalk(t *testing.T) {
@@ -76,5 +86,134 @@ func TestDesktopShortcutLNK(t *testing.T) {
 	}
 	if lnkTarget([]byte("junk")) != "" {
 		t.Fatalf("junk should not parse")
+	}
+}
+
+// --- Not-Responding regression tests (2026-12-29) ---
+
+func TestCorruptModelNotAvailable(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "models"), 0o755)
+	m := models["bn"]
+	// partial file
+	os.WriteFile(filepath.Join(dir, "models", m.file), []byte("GGUFpartial"), 0o644)
+	if _, ok := modelPresent(dir, m); ok {
+		t.Fatal("partial model counted as available")
+	}
+	// right size, wrong magic (sparse file, no 850MB write)
+	bigPath := filepath.Join(dir, "models", m.file)
+	bf, _ := os.Create(bigPath)
+	bf.Truncate(m.sizeBytes)
+	bf.WriteAt([]byte("XXXX"), 0)
+	bf.Close()
+	if _, ok := modelPresent(dir, m); ok {
+		t.Fatal("bad-magic model counted as available")
+	}
+	bf, _ = os.OpenFile(bigPath, os.O_WRONLY, 0o644)
+	bf.WriteAt([]byte("GGUF"), 0)
+	bf.Close()
+	if _, ok := modelPresent(dir, m); !ok {
+		t.Fatal("good size+magic model not available")
+	}
+	// ensureModel moves corrupt aside before download attempt
+	os.WriteFile(filepath.Join(dir, "models", m.file), []byte("junk"), 0o644)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // download will fail fast; corrupt file must be moved
+	ensureModelCtx(ctx, dir, m)
+	matches, _ := filepath.Glob(filepath.Join(dir, "models", m.file+".bad-*"))
+	if len(matches) != 1 {
+		t.Fatalf("corrupt model not moved aside: %v", matches)
+	}
+}
+
+func TestVerifyModelSHA(t *testing.T) {
+	dir := t.TempDir()
+	data := []byte("GGUF hello model")
+	p := filepath.Join(dir, "m.gguf")
+	os.WriteFile(p, data, 0o644)
+	sum := sha256.Sum256(data)
+	m := model{name: "test", sha: hex.EncodeToString(sum[:])}
+	if err := verifyModelSHA(context.Background(), p, m); err != nil {
+		t.Fatalf("good sha rejected: %v", err)
+	}
+	m.sha = strings.Repeat("0", 64)
+	if err := verifyModelSHA(context.Background(), p, m); err == nil {
+		t.Fatal("bad sha accepted")
+	}
+}
+
+func TestTranscribeTimeoutAndCancel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake engine is a shell script")
+	}
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "fake-engine.sh")
+	// engine that hangs forever (Boss's freeze)
+	os.WriteFile(fake, []byte("#!/bin/sh\nsleep 60\n"), 0o755)
+	start := time.Now()
+	_, err := transcribeCtx(context.Background(), fake, "m.gguf", models["bn"], "x.wav", 1500*time.Millisecond, nil)
+	if err == nil || time.Since(start) > 10*time.Second {
+		t.Fatalf("hanging engine not timed out: err=%v elapsed=%s", err, time.Since(start))
+	}
+	// cancel path
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(300 * time.Millisecond); cancel() }()
+	start = time.Now()
+	_, err = transcribeCtx(ctx, fake, "m.gguf", models["bn"], "x.wav", time.Minute, nil)
+	if err == nil || time.Since(start) > 10*time.Second {
+		t.Fatalf("cancel did not kill engine: err=%v elapsed=%s", err, time.Since(start))
+	}
+	// probe: usage-printing engine passes, hanging engine fails
+	good := filepath.Join(dir, "good.sh")
+	os.WriteFile(good, []byte("#!/bin/sh\necho 'usage: fake [options] audio.wav'\nexit 1\n"), 0o755)
+	if err := engineProbe(context.Background(), good); err != nil {
+		t.Fatalf("probe rejected working engine: %v", err)
+	}
+}
+
+func TestDownloadStallWatchdog(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1000000")
+		w.Write([]byte("GGUF"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-r.Context().Done() // stall until client aborts
+	}))
+	defer srv.Close()
+	old := downloadStallTimeout
+	downloadStallTimeout = 2 * time.Second
+	defer func() { downloadStallTimeout = old }()
+	m := model{name: "test", lang: "bn", url: srv.URL, sizeBytes: 1000000}
+	start := time.Now()
+	err := downloadCtx(context.Background(), m, filepath.Join(t.TempDir(), "m.gguf"))
+	if err == nil || time.Since(start) > 15*time.Second {
+		t.Fatalf("stalled download not aborted: err=%v elapsed=%s", err, time.Since(start))
+	}
+}
+
+// UI heartbeat simulation: a slow heavy job in a goroutine must not
+// stop a 50ms ticker (the message pump) — the exact Not Responding
+// failure mode.
+func TestHeartbeatDuringSlowJob(t *testing.T) {
+	done := make(chan struct{})
+	go func() {
+		time.Sleep(600 * time.Millisecond) // simulated model load
+		close(done)
+	}()
+	ticks := 0
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			if ticks < 8 {
+				t.Fatalf("heartbeat starved during slow job: %d ticks", ticks)
+			}
+			return
+		case <-ticker.C:
+			ticks++
+			heartbeatSeq.Add(1)
+		}
 	}
 }

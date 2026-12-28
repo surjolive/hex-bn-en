@@ -11,12 +11,14 @@ package main
 
 import (
 	_ "embed"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -25,12 +27,33 @@ import (
 //go:embed engine/transcribe-cli.exe
 var engineExe []byte
 
+// Bundled Bengali sample for the "Test করো" self-test (13s TTS,
+// base64 in sample_data.go).
+func sampleBnWavBytes() []byte {
+	b, _ := base64.StdEncoding.DecodeString(sampleBnWavB64)
+	return b
+}
+
 func ensureEngine(dir string) (string, error) {
 	p := filepath.Join(dir, "transcribe-cli.exe")
 	if st, err := os.Stat(p); err == nil && st.Size() == int64(len(engineExe)) {
 		return p, nil
 	}
-	return p, os.WriteFile(p, engineExe, 0o755)
+	// Atomic extract: a half-written engine (killed mid-write,
+	// antivirus scan) must never be executed.
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, engineExe, 0o755); err != nil {
+		return p, err
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		// Old engine may be running/locked; keep tmp as fallback name
+		alt := filepath.Join(dir, "transcribe-cli-new.exe")
+		os.Rename(tmp, alt)
+		logLine("ENGINE extract rename failed %v, using %s", err, alt)
+		return alt, nil
+	}
+	logLine("ENGINE extracted %s (%d bytes)", p, len(engineExe))
+	return p, nil
 }
 
 func hideWindow(cmd *exec.Cmd) {
@@ -84,6 +107,7 @@ var (
 	pGetAsyncKeyState    = user32.NewProc("GetAsyncKeyState")
 	pGetSystemMetrics    = user32.NewProc("GetSystemMetrics")
 	pEnableWindow        = user32.NewProc("EnableWindow")
+	pSetTimer            = user32.NewProc("SetTimer")
 	pRedrawWindow        = user32.NewProc("RedrawWindow")
 
 	pGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
@@ -129,6 +153,7 @@ const (
 	wmLevelUpdate    = 0x8003
 	wmKeyEvent       = 0x8004
 	wmShowWindow     = 0x8005
+	wmTimer          = 0x0113
 	wmRButtonUp      = 0x0205
 	wmLButtonUp      = 0x0202
 	wmLButtonDblClk  = 0x0203
@@ -174,6 +199,8 @@ const (
 	idBtnDesktop   = 2008
 	idBtnDlBn      = 2009
 	idBtnDlEn      = 2010
+	idBtnTest      = 2011
+	idBtnCancel    = 2012
 
 	menuOpen = 1000
 	menuBn   = 1001
@@ -328,6 +355,8 @@ func beep(freq, ms uintptr) {
 
 // ---------- GUI state ----------
 
+var lastLevelPost atomic.Int64
+
 var (
 	hwndMain      uintptr
 	hStatus       uintptr
@@ -344,6 +373,7 @@ var (
 	hModelEn      uintptr
 	hBtnDlBn      uintptr
 	hBtnDlEn      uintptr
+	hBtnCancel    uintptr
 	hIconApp      uintptr
 	hookHandle    uintptr
 	quitting      bool
@@ -374,7 +404,14 @@ func installStatusHooks() {
 		uiMu.Lock()
 		uiLevel = rms
 		uiMu.Unlock()
-		postUI(wmLevelUpdate)
+		// Coalesce: mic chunks arrive every ~100ms; never flood the
+		// UI message queue (a flooded queue looks like Not Responding
+		// and can get the keyboard hook killed by Windows).
+		now := time.Now().UnixMilli()
+		if now-lastLevelPost.Load() >= 80 {
+			lastLevelPost.Store(now)
+			postUI(wmLevelUpdate)
+		}
 	}
 	progressFn = func(pct float64) {
 		uiMu.Lock()
@@ -405,11 +442,25 @@ func refreshUI() {
 	}
 	trayTip("Hex Dictate — " + title)
 	refreshModels()
+	if hBtnCancel != 0 {
+		mu.Lock()
+		active := busy || recording || starting
+		mu.Unlock()
+		if active {
+			pEnableWindow.Call(hBtnCancel, 1)
+		} else {
+			pEnableWindow.Call(hBtnCancel, 0)
+		}
+	}
 }
 
 // demoModelOverride: -1 = real check, 0 = force not available,
 // 1 = force available (screenshots/tests).
 var demoModelBn, demoModelEn = -1, -1
+
+var modelCacheMu sync.Mutex
+var modelCache = map[string]bool{}
+var modelCacheAt time.Time
 
 func modelAvailable(lang string) bool {
 	if lang == "bn" && demoModelBn >= 0 {
@@ -418,8 +469,25 @@ func modelAvailable(lang string) bool {
 	if lang == "en" && demoModelEn >= 0 {
 		return demoModelEn == 1
 	}
+	modelCacheMu.Lock()
+	defer modelCacheMu.Unlock()
+	if time.Since(modelCacheAt) < 2*time.Second {
+		if v, ok := modelCache[lang]; ok {
+			return v
+		}
+	} else {
+		modelCache = map[string]bool{}
+		modelCacheAt = time.Now()
+	}
 	_, ok := modelPresent(appDir(), models[lang])
+	modelCache[lang] = ok
 	return ok
+}
+
+func invalidateModelCache() {
+	modelCacheMu.Lock()
+	modelCacheAt = time.Time{}
+	modelCacheMu.Unlock()
 }
 
 // refreshModels shows, for each model, "Available আছে ✓" or
@@ -454,13 +522,16 @@ func downloadModelBtn(lang string) {
 	busy = true
 	mu.Unlock()
 	go func() {
+		ctx := registerCancel("model download " + lang)
+		defer clearCancel()
 		defer func() {
 			mu.Lock()
 			busy = false
 			mu.Unlock()
+			invalidateModelCache()
 			postUI(wmStatusUpdate)
 		}()
-		if _, err := ensureModel(appDir(), models[lang]); err != nil {
+		if _, err := ensureModelCtx(ctx, appDir(), models[lang]); err != nil {
 			setStatus("Model download হইলো না", err.Error()+" — internet দেখে আবার Download চাপো।")
 			setProgress(-1)
 			beep(250, 350)
@@ -508,10 +579,14 @@ func hideToTray(balloon bool) {
 var (
 	mu                 sync.Mutex
 	recording          bool
+	starting           bool // mic opening in a worker goroutine
+	pendingStop        bool // key released while mic was opening
+	discardRec         bool // Cancel pressed while recording
 	busy               bool // transcribing or downloading
 	recLang            string
 	startedByThisPress bool
 	pressTime          time.Time
+	recSince           time.Time
 	keyDownState       = map[string]bool{}
 	session            int
 )
@@ -529,6 +604,7 @@ type recSession struct {
 	pcm      []byte
 	maxRMS   float64
 	stopped  bool
+	noFrames bool
 }
 
 var curRec *recSession
@@ -600,27 +676,45 @@ func (s *recSession) muStopped(cond func() bool, fn func()) {
 	}
 }
 
+// startRecording is UI-thread safe: it only flips state and spawns
+// a worker. Mic opening (waveInOpen) can block for seconds with a
+// slow driver/permission prompt — doing it on the UI thread froze
+// the window ("Not Responding") and got the keyboard hook killed.
 func startRecording(lang string, byPress bool) {
 	mu.Lock()
-	if recording || busy {
+	if recording || starting || busy {
+		b := busy
 		mu.Unlock()
 		beep(300, 120)
-		if busy {
-			setStatus("একটু অপেক্ষা করো…", "আগের কাজ শেষ হইতেছে (download / লেখা বানানো)।")
+		if b {
+			setStatus("একটু অপেক্ষা করো…", "আগের কাজ শেষ হইতেছে (download / লেখা বানানো)। চাইলে Cancel চাপো।")
 		}
 		return
 	}
+	starting = true
+	pendingStop = false
+	discardRec = false
+	recLang = lang
+	startedByThisPress = byPress
+	pressTime = time.Now()
 	mu.Unlock()
+	setStatus("মাইক খুলতেছি…", models[lang].name+" — এক সেকেন্ড।")
+	go doStartRecording(lang, byPress)
+}
 
+func doStartRecording(lang string, byPress bool) {
 	devs, _, _ := pWaveInGetNumDevs.Call()
 	logLine("MIC devices=%d", devs)
 	rec, errCode := tryOpenMic()
 	if rec == nil {
+		mu.Lock()
+		starting = false
+		mu.Unlock()
 		setStatus("মাইক খুলতে পারলাম না!",
 			"Windows Settings → Privacy & security → Microphone → অনুমতি ON করো। তারপর আবার F9 চাপো।")
 		logLine("MIC FAILED code=%d devices=%d", errCode, devs)
 		beep(250, 350)
-		showMainWindow()
+		postUI(wmShowWindow)
 		return
 	}
 	// 8 buffers x 100ms, polled — level meter + no lost audio
@@ -637,13 +731,16 @@ func startRecording(lang string, byPress bool) {
 	go rec.collectLoop()
 
 	mu.Lock()
+	starting = false
 	recording = true
 	recLang = lang
 	startedByThisPress = byPress
-	pressTime = time.Now()
+	recSince = time.Now()
 	curRec = rec
 	session++
 	mySession := session
+	stopNow := pendingStop
+	pendingStop = false
 	mu.Unlock()
 
 	name := models[lang].name
@@ -652,38 +749,72 @@ func startRecording(lang string, byPress bool) {
 		key = "F10"
 	}
 	setStatus("Recording… "+name+" বলো",
-		"শেষ হলে "+key+" ছেড়ে দাও (চেপে ধরে থাকলে) অথবা আবার "+key+" চাপো। নিচের bar নড়লে বুঝবা শোনা যাচ্ছে।")
+		"শেষ হলে "+key+" ছেড়ে দাও (চেপে ধরে থাকলে) অথবা আবার "+key+" চাপো। নিচের bar নড়লে বুঝবা শোনা যাচ্ছে। সর্বোচ্চ 2 মিনিট।")
 	logLine("REC start lang=%s byPress=%v", lang, byPress)
 	beep(880, 120)
 	if hwndMain != 0 {
 		pShowWindow.Call(hwndMain, swShowNoActivate)
 	}
+	if stopNow {
+		logLine("REC pendingStop: key released while mic opening")
+		stopRecording()
+		return
+	}
+	// Mic watchdog: no audio frames at all = permission/device problem.
+	go func() {
+		time.Sleep(1800 * time.Millisecond)
+		mu.Lock()
+		still := recording && session == mySession
+		mu.Unlock()
+		if !still {
+			return
+		}
+		rec.pcmMu.Lock()
+		n := len(rec.pcm)
+		rec.pcmMu.Unlock()
+		if n == 0 {
+			rec.noFrames = true
+			logLine("MIC watchdog: 0 frames after 1.8s")
+			setStatus("মাইক থেকে কোনো শব্দ আসতেছে না!",
+				"Mic permission/device দেখো: Settings → Privacy & security → Microphone ON। তারপর আবার F9 চাপো।")
+			beep(250, 350)
+			stopRecording()
+		}
+	}()
 	go func() {
 		time.Sleep((maxSeconds - 2) * time.Second)
 		mu.Lock()
 		still := recording && session == mySession
 		mu.Unlock()
 		if still {
+			setStatus("2 মিনিট হইয়া গেছে", "লেখা বানাইতেছি…")
 			stopRecording()
 		}
 	}()
 }
 
+// stopRecording is UI-thread safe: state flip + worker goroutine.
+// The old build slept 300ms and called waveInReset/Close on the UI
+// thread — enough to stall the message pump and the keyboard hook.
 func stopRecording() {
 	mu.Lock()
 	if !recording {
 		mu.Unlock()
 		return
 	}
-	rec := curRec
-	lang := recLang
 	recording = false
 	startedByThisPress = false
 	busy = true
+	rec := curRec
+	lang := recLang
+	discard := discardRec
+	discardRec = false
 	mu.Unlock()
+	setStatus("শুনছি, লেখা বানাচ্ছি…", "একটু অপেক্ষা করো — window আটকাবে না।")
+	go doStopRecording(rec, lang, discard)
+}
 
-	// stop + drain buffers BEFORE reset (old build read
-	// dwBytesRecorded after waveInReset, which can lose the audio)
+func doStopRecording(rec *recSession, lang string, discard bool) {
 	pWaveInStop.Call(rec.h)
 	time.Sleep(250 * time.Millisecond)
 	rec.pcmMu.Lock()
@@ -691,7 +822,6 @@ func stopRecording() {
 	rec.pcmMu.Unlock()
 	close(rec.done)
 	time.Sleep(50 * time.Millisecond)
-	// final drain of any done buffers
 	const whdrDone = 0x00000001
 	for i := range rec.hdrs {
 		if rec.hdrs[i].dwFlags&whdrDone != 0 && rec.hdrs[i].dwBytesRecorded > 0 {
@@ -711,18 +841,37 @@ func stopRecording() {
 	pWaveInClose.Call(rec.h)
 	setLevel(0)
 	beep(660, 120)
-
 	pcm := rec.pcm
 	secs := float64(len(pcm)) / float64(rec.rate*rec.channels*2)
-	logLine("REC stop lang=%s secs=%.1f maxRMS=%.4f bytes=%d", lang, secs, rec.maxRMS, len(pcm))
-	go processRecording(lang, pcm, rec.rate, rec.channels, secs, rec.maxRMS)
+	logLine("REC stop lang=%s secs=%.1f maxRMS=%.4f bytes=%d discard=%v noFrames=%v",
+		lang, secs, rec.maxRMS, len(pcm), discard, rec.noFrames)
+	if discard {
+		mu.Lock()
+		busy = false
+		mu.Unlock()
+		setStatus("বাতিল হইছে", "Ready — F9 বাংলা / F10 English।")
+		postUI(wmStatusUpdate)
+		return
+	}
+	if rec.noFrames {
+		mu.Lock()
+		busy = false
+		mu.Unlock()
+		postUI(wmStatusUpdate)
+		return // watchdog already showed the mic error
+	}
+	processRecording(lang, pcm, rec.rate, rec.channels, secs, rec.maxRMS)
 }
 
 func processRecording(lang string, pcm []byte, rate, channels int, secs, maxRMS float64) {
+	ctx := registerCancel("transcription " + lang)
+	defer clearCancel()
 	defer func() {
 		mu.Lock()
 		busy = false
 		mu.Unlock()
+		invalidateModelCache()
+		postUI(wmStatusUpdate)
 	}()
 	ready := func() {
 		setStatus("Ready — F9 বাংলা / F10 English",
@@ -753,7 +902,7 @@ func processRecording(lang string, pcm []byte, rate, channels int, secs, maxRMS 
 		return
 	}
 	m := models[lang]
-	modelPath, err := ensureModel(dir, m) // visible download if needed
+	modelPath, err := ensureModelCtx(ctx, dir, m) // visible download if needed
 	if err != nil {
 		setStatus("Model download হইলো না", err.Error()+" — internet দেখে আবার চেষ্টা করো।")
 		logLine("MODEL error %v", err)
@@ -769,9 +918,24 @@ func processRecording(lang string, pcm []byte, rate, channels int, secs, maxRMS 
 		return
 	}
 	start := time.Now()
-	text, err := transcribe(engine, modelPath, m, wav)
+	timeout := 90*time.Second + time.Duration(secs*15)*time.Second
+	if timeout > 7*time.Minute {
+		timeout = 7 * time.Minute
+	}
+	setStatus("Model load হচ্ছে… লেখা বানাচ্ছি…",
+		fmt.Sprintf("%.1f সেকেন্ডের কথা। প্রথমবার একটু সময় লাগতে পারে — timer চলতেছে, window আটকাবে না।", secs))
+	text, err := transcribeCtx(ctx, engine, modelPath, m, wav, timeout,
+		func(elapsed time.Duration) {
+			setStatus(fmt.Sprintf("লেখা বানাচ্ছি… %d সেকেন্ড", int(elapsed.Seconds())),
+				"অপেক্ষা করো, অথবা Cancel চাপো। Cursor যেখানে ছিল লেখা সেখানেই বসবে।")
+		})
 	if err != nil {
-		setStatus("লেখা বানানো গেল না", err.Error())
+		if ctx.Err() != nil {
+			setStatus("বাতিল হইছে", "Ready — F9 বাংলা / F10 English।")
+		} else {
+			setStatus("লেখা বানানো গেল না", err.Error())
+			postUI(wmShowWindow)
+		}
 		logLine("TRANSCRIBE error %v", err)
 		beep(250, 350)
 		return
@@ -785,7 +949,7 @@ func processRecording(lang string, pcm []byte, rate, channels int, secs, maxRMS 
 		}
 		if _, ok := modelPresent(dir, models[other]); ok {
 			setStatus("ওই ভাষায় বুঝি নাই, অন্য ভাষায় চেষ্টা করতেছি…", "")
-			if t2, err2 := transcribe(engine, filepath.Join(dir, "models", models[other].file), models[other], wav); err2 == nil && t2 != "" {
+			if t2, err2 := transcribeCtx(ctx, engine, filepath.Join(dir, "models", models[other].file), models[other], wav, 3*time.Minute, nil); err2 == nil && t2 != "" {
 				text = t2
 				logLine("TRANSCRIPT fallback %s %q", other, text)
 			}
@@ -841,6 +1005,20 @@ func keyEvent(lang string, down bool) {
 		keyDownState[lang] = false
 	}
 	held := time.Since(pressTime).Milliseconds()
+	if starting && !down {
+		// Released while mic still opening: hold = stop when ready,
+		// quick tap = keep recording (toggle).
+		if held >= holdThresholdMs {
+			pendingStop = true
+		}
+		logLine("KEY lang=%s up while starting heldMs=%d pendingStop=%v", lang, held, pendingStop)
+		mu.Unlock()
+		return
+	}
+	if starting && down {
+		mu.Unlock()
+		return
+	}
 	act := decideKey(recording, startedByThisPress, busy, down, held)
 	logLine("KEY lang=%s down=%v heldMs=%d recording=%v busy=%v action=%d", lang, down, held, recording, busy, act)
 	mu.Unlock()
@@ -866,7 +1044,7 @@ func keyEvent(lang string, down bool) {
 // buttonToggle: clicking বাংলা/English buttons = tap toggle.
 func buttonToggle(lang string) {
 	mu.Lock()
-	isRec, isBusy := recording, busy
+	isRec, isBusy := recording, busy || starting
 	mu.Unlock()
 	if isBusy {
 		beep(300, 120)
@@ -1001,12 +1179,182 @@ func sendCtrlV() {
 	pSendInput.Call(uintptr(len(keys)), uintptr(unsafe.Pointer(&buf[0])), 40)
 }
 
+// ---------- self-test + cancel ----------
+
+// cancelCurrent: Cancel button. Recording -> discard; heavy job ->
+// context cancel (download/engine killed), app returns to Ready.
+func cancelCurrent() {
+	mu.Lock()
+	if recording || starting {
+		discardRec = true
+		pendingStop = true
+		rec := recording
+		mu.Unlock()
+		if rec {
+			stopRecording()
+		}
+		setStatus("বাতিল হইছে", "Ready — F9 বাংলা / F10 English।")
+		return
+	}
+	mu.Unlock()
+	if what := cancelBusy(); what != "" {
+		setStatus("বাতিল করতেছি…", what+" থামাইতেছি, এক সেকেন্ড।")
+	} else {
+		setStatus("Ready — F9 বাংলা / F10 English", "বাতিল করার মতো কিছু চলতেছে না।")
+	}
+}
+
+// selfTest: "Test করো" — mic, models (size+magic+full SHA), engine
+// probe, sample transcription. Each step pass/fail in Bengali, all
+// in a worker goroutine, cancellable, window stays responsive.
+func selfTest() {
+	mu.Lock()
+	if busy || recording || starting {
+		mu.Unlock()
+		beep(300, 120)
+		return
+	}
+	busy = true
+	mu.Unlock()
+	go func() {
+		ctx := registerCancel("self-test")
+		defer clearCancel()
+		defer func() {
+			mu.Lock()
+			busy = false
+			mu.Unlock()
+			invalidateModelCache()
+			postUI(wmStatusUpdate)
+		}()
+		var lines []string
+		report := func(line string) {
+			lines = append(lines, line)
+			setTranscript(strings.Join(lines, "\n"))
+			logLine("SELFTEST %s", line)
+		}
+		setStatus("Test চলতেছে…", "Mic, model, engine — সব যাচাই হইতেছে। বলতে থাকো যখন mic test হবে।")
+		setTranscript("Test শুরু…")
+		dir := appDir()
+
+		// 1) Mic: 2 seconds, level must move / frames must arrive
+		report("১) মাইক test: 2 সেকেন্ড বলো…")
+		if rec, code := tryOpenMic(); rec == nil {
+			report(fmt.Sprintf("১) মাইক: ✗ খুলতে পারলাম না (code %d) — Settings → Privacy → Microphone ON করো", code))
+		} else {
+			bufSize := rec.rate * rec.channels * 2 / 10
+			rec.bufs = make([][]byte, 8)
+			rec.hdrs = make([]waveHdr, 8)
+			for i := range rec.bufs {
+				rec.bufs[i] = make([]byte, bufSize)
+				rec.hdrs[i] = waveHdr{lpData: &rec.bufs[i][0], dwBufferLength: uint32(bufSize)}
+				pWaveInPrepareHeader.Call(rec.h, uintptr(unsafe.Pointer(&rec.hdrs[i])), unsafe.Sizeof(rec.hdrs[i]))
+				pWaveInAddBuffer.Call(rec.h, uintptr(unsafe.Pointer(&rec.hdrs[i])), unsafe.Sizeof(rec.hdrs[i]))
+			}
+			pWaveInStart.Call(rec.h)
+			go rec.collectLoop()
+			time.Sleep(2 * time.Second)
+			pWaveInStop.Call(rec.h)
+			time.Sleep(200 * time.Millisecond)
+			rec.pcmMu.Lock()
+			rec.stopped = true
+			n, rms := len(rec.pcm), rec.maxRMS
+			rec.pcmMu.Unlock()
+			close(rec.done)
+			time.Sleep(50 * time.Millisecond)
+			pWaveInReset.Call(rec.h)
+			for i := range rec.hdrs {
+				pWaveInUnprepare.Call(rec.h, uintptr(unsafe.Pointer(&rec.hdrs[i])), unsafe.Sizeof(rec.hdrs[i]))
+			}
+			pWaveInClose.Call(rec.h)
+			setLevel(0)
+			switch {
+			case n == 0:
+				report("১) মাইক: ✗ কোনো শব্দ আসে নাই — permission/device দেখো")
+			case rms < 0.008:
+				report(fmt.Sprintf("১) মাইক: △ শব্দ খুব আস্তে (level %.3f) — mic কাছে নিয়া জোরে বলো / mute দেখো", rms))
+			default:
+				report(fmt.Sprintf("১) মাইক: ✓ শোনা যাচ্ছে (level %.3f)", rms))
+			}
+		}
+		if ctx.Err() != nil {
+			report("বাতিল করা হইছে।")
+			setStatus("বাতিল হইছে", "Ready — F9 বাংলা / F10 English।")
+			return
+		}
+
+		// 2) Models: available + full checksum
+		for _, lang := range []string{"bn", "en"} {
+			m := models[lang]
+			path, ok := modelPresent(dir, m)
+			if !ok {
+				report(fmt.Sprintf("২) %s model: ✗ Available নাই — Download button চাপো", m.name))
+				continue
+			}
+			if err := verifyModelSHA(ctx, path, m); err != nil {
+				report(fmt.Sprintf("২) %s model: ✗ %v", m.name, err))
+			} else {
+				report(fmt.Sprintf("২) %s model: ✓ Available আছে, checksum ঠিক", m.name))
+			}
+		}
+		if ctx.Err() != nil {
+			report("বাতিল করা হইছে।")
+			setStatus("বাতিল হইছে", "Ready — F9 বাংলা / F10 English।")
+			return
+		}
+
+		// 3) Engine probe
+		engine, err := enginePath(dir)
+		if err != nil {
+			report("৩) Engine: ✗ " + err.Error())
+			setStatus("Test শেষ — সমস্যা আছে", "উপরে কোনটা ✗ দেখো। Log পাঠাইলে ঠিক করে দিবো।")
+			return
+		}
+		if err := engineProbe(ctx, engine); err != nil {
+			report("৩) Engine: ✗ " + err.Error())
+			setStatus("Test শেষ — engine সমস্যা", "Log file-টা পাঠাও, ঠিক করে দিবো।")
+			return
+		}
+		report("৩) Engine: ✓ চলতেছে")
+
+		// 4) Sample transcription (bundled Bengali sample)
+		if path, ok := modelPresent(dir, models["bn"]); ok {
+			wav := filepath.Join(dir, "selftest-sample.wav")
+			os.WriteFile(wav, sampleBnWavBytes(), 0o644)
+			setStatus("Test: নমুনা বাংলা লেখা বানাচ্ছি…", "Timer চলতেছে, window আটকাবে না।")
+			start := time.Now()
+			text, err := transcribeCtx(ctx, engine, path, models["bn"], wav, 5*time.Minute,
+				func(elapsed time.Duration) {
+					setStatus(fmt.Sprintf("Test: লেখা বানাচ্ছি… %d সেকেন্ড", int(elapsed.Seconds())), "অপেক্ষা করো অথবা Cancel চাপো।")
+				})
+			if err != nil {
+				report("৪) নমুনা লেখা: ✗ " + err.Error())
+			} else if text == "" {
+				report("৪) নমুনা লেখা: ✗ কিছু বুঝে নাই")
+			} else {
+				report(fmt.Sprintf("৪) নমুনা লেখা: ✓ (%.0f সেকেন্ড) %s", time.Since(start).Seconds(), text))
+			}
+		} else {
+			report("৪) নমুনা লেখা: — বাংলা model নাই, আগে download করো")
+		}
+		setProgress(-1)
+		setStatus("Test শেষ", "সব ✓ হইলে F9 চেপে ধরে বললেই লেখা হবে। ✗ থাকলে ওইটা ঠিক করো / log পাঠাও।")
+		beep(990, 100)
+	}()
+}
+
 // ---------- tray ----------
+
+var trayAdded bool
+var lastTrayTip string
 
 func trayIcon(tip, info string) {
 	if hwndMain == 0 {
 		return
 	}
+	if info == "" && trayAdded && tip == lastTrayTip {
+		return // no Explorer spam on every status tick
+	}
+	lastTrayTip = tip
 	var nid notifyIconData
 	nid.cbSize = uint32(unsafe.Sizeof(nid))
 	nid.hWnd = hwndMain
@@ -1021,8 +1369,12 @@ func trayIcon(tip, info string) {
 		copyUTF16(nid.szInfoTitle[:], "Hex Dictate — বাংলা + English")
 		nid.dwInfoFlags = 1
 	}
-	pShellNotifyIconW.Call(1, uintptr(unsafe.Pointer(&nid)))
-	pShellNotifyIconW.Call(0, uintptr(unsafe.Pointer(&nid)))
+	if trayAdded {
+		pShellNotifyIconW.Call(1, uintptr(unsafe.Pointer(&nid))) // NIM_MODIFY
+	} else {
+		pShellNotifyIconW.Call(0, uintptr(unsafe.Pointer(&nid))) // NIM_ADD
+		trayAdded = true
+	}
 }
 
 func trayTip(tip string) {
@@ -1035,6 +1387,7 @@ func trayTip(tip string) {
 func trayBalloon(info string) { trayIcon("Hex Dictate — F9 বাংলা / F10 English", info) }
 
 func trayRemove() {
+	trayAdded = false
 	var nid notifyIconData
 	nid.cbSize = uint32(unsafe.Sizeof(nid))
 	nid.hWnd = hwndMain
@@ -1212,18 +1565,24 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			settingTopmost = r == 1
 			applyTopmost()
 			saveSettings()
+		case idBtnTest:
+			selfTest()
+		case idBtnCancel:
+			cancelCurrent()
 		case idBtnDlBn:
 			downloadModelBtn("bn")
 		case idBtnDlEn:
 			downloadModelBtn("en")
 		case idBtnDesktop:
-			if _, err := createDesktopShortcut(); err == nil {
-				setStatus("Desktop icon বানানো হইছে!",
-					"Desktop-এ \"Hex Dictate (বাংলা-English)\" icon-এ click করলেই চলবে।")
-				trayBalloon("Desktop icon বানানো হইছে — Desktop থেকে click করলেই Hex Dictate চলবে।")
-			} else {
-				setStatus("Desktop icon বানানো গেল না", err.Error())
-			}
+			go func() {
+				if _, err := createDesktopShortcut(); err == nil {
+					setStatus("Desktop icon বানানো হইছে!",
+						"Desktop-এ \"Hex Dictate (বাংলা-English)\" icon-এ click করলেই চলবে।")
+					trayBalloon("Desktop icon বানানো হইছে — Desktop থেকে click করলেই Hex Dictate চলবে।")
+				} else {
+					setStatus("Desktop icon বানানো গেল না", err.Error())
+				}
+			}()
 		case idChkAutostart:
 			r, _, _ := pSendMessageW.Call(hChkAutostart, bmGetCheck, 0, 0)
 			settingAutostart = r == 1
@@ -1245,6 +1604,34 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 				pUnhookWindowsHookEx.Call(hookHandle)
 			}
 			pPostQuitMessage.Call(0)
+		}
+		return 0
+	case wmTimer:
+		// Heartbeat: proves the UI pump is alive during heavy work,
+		// updates recording elapsed, and re-installs the keyboard
+		// hook periodically (Windows silently removes LL hooks whose
+		// callback is delayed — then F9/F10 would do nothing).
+		seq := heartbeatSeq.Add(1)
+		mu.Lock()
+		isRec, isBusy, since := recording, busy || starting, recSince
+		mu.Unlock()
+		if (isRec || isBusy) && seq%20 == 0 {
+			logLine("HEARTBEAT ui-alive seq=%d recording=%v busy=%v busyElapsed=%s",
+				seq, isRec, isBusy, busyElapsed().Round(time.Second))
+		}
+		if isRec && !since.IsZero() {
+			secs := int(time.Since(since).Seconds())
+			pSetWindowTextW.Call(hDetail, uintptr(unsafe.Pointer(u16(
+				fmt.Sprintf("Recording %d সেকেন্ড / সর্বোচ্চ 120 — শেষ হলে key ছাড়ো বা আবার চাপো। Bar নড়লে শোনা যাচ্ছে।", secs)))))
+		}
+		if seq%120 == 0 && !demoMode && hookHandle != 0 {
+			pUnhookWindowsHookEx.Call(hookHandle)
+			hInst, _, _ := pGetModuleHandleW.Call(0)
+			h, _, _ := pSetWindowsHookExW.Call(13, syscall.NewCallback(hookProc), hInst, 0)
+			if h != 0 {
+				hookHandle = h
+				logLine("HOOK re-installed (watchdog)")
+			}
 		}
 		return 0
 	case wmClose:
@@ -1299,7 +1686,7 @@ func createMainWindow() {
 	iccVal := icc{size: 8, flags: 0x20} // ICC_PROGRESS_CLASS
 	pInitCommonControlsEx.Call(uintptr(unsafe.Pointer(&iccVal)))
 
-	const W, H = 540, 592
+	const W, H = 540, 648
 	sw, _, _ := pGetSystemMetrics.Call(0)
 	sh, _, _ := pGetSystemMetrics.Call(1)
 	x := int(sw) - W - 24
@@ -1339,7 +1726,7 @@ func createMainWindow() {
 	hBtnBn = child("BUTTON", "বাংলা বলো  (F9)", bsPushButton|wsTabStop, 18, 200, 245, 44, idBtnBn, fStatus)
 	hBtnEn = child("BUTTON", "Speak English  (F10)", bsPushButton|wsTabStop, 275, 200, 245, 44, idBtnEn, fStatus)
 
-	hTranscript = child("STATIC", "শেষ লেখা: "+uiTranscript, ssLeft|wsBorder, 18, 256, 500, 62, 0, fNormal)
+	hTranscript = child("STATIC", "শেষ লেখা: "+uiTranscript, ssLeft|wsBorder, 18, 256, 500, 62, 0, fSmall)
 
 	child("STATIC", "Model অবস্থা:", ssLeft, 18, 326, 200, 20, 0, fSmall)
 	hModelBn = child("STATIC", "বাংলা model: …", ssLeft, 18, 348, 340, 24, 0, fNormal)
@@ -1356,6 +1743,9 @@ func createMainWindow() {
 	child("BUTTON", "Tray-তে লুকাও", bsPushButton, 438, 494, 100, 28, idBtnHide, fSmall)
 	hChkAutostart = child("BUTTON", "Windows চালু হইলে automatic run", bsAutoCheckBox, 18, 530, 320, 24, idChkAutostart, fSmall)
 	child("BUTTON", "Desktop icon বানাও", bsPushButton, 348, 528, 170, 30, idBtnDesktop, fSmall)
+	child("BUTTON", "Test করো (mic/model/engine)", bsPushButton|wsTabStop, 18, 566, 300, 40, idBtnTest, fStatus)
+	hBtnCancel = child("BUTTON", "Cancel / বাতিল", bsPushButton|wsTabStop, 330, 566, 190, 40, idBtnCancel, fStatus)
+	pEnableWindow.Call(hBtnCancel, 0)
 	if settingTopmost {
 		pSendMessageW.Call(hChkTopmost, bmSetCheck, 1, 0)
 	}
@@ -1415,9 +1805,12 @@ func runDictation() {
 		trayBalloon("Hex Dictate tray-তে চালু হইছে। F9 বাংলা / F10 English — cursor যেখানে, লেখা সেখানে।")
 	}
 	refreshUI()
+	pSetTimer.Call(hwndMain, 1, 500, 0)
 	if !demoMode {
-		firstRunSetup()
-		refreshUI()
+		go func() { // never block the message pump at startup
+			firstRunSetup()
+			postUI(wmStatusUpdate)
+		}()
 	}
 	logLine("GUI shown demo=%q", demo)
 
@@ -1432,6 +1825,11 @@ func runDictation() {
 		case "done":
 			setStatus("লেখা বসানো হইছে!", "আসসালামু আলাইকুম বস আমি এখন থেকে শুধু বাংলা আর ইংরেজি ভাষায় স্পষ্টভাবে লিখবো  (না বসলে Ctrl+V চাপো)")
 			setTranscript("আসসালামু আলাইকুম বস আমি এখন থেকে শুধু বাংলা আর ইংরেজি ভাষায় স্পষ্টভাবে লিখবো")
+		case "selftest":
+			demoModelBn, demoModelEn = 1, 0
+			setStatus("Test শেষ", "সব ✓ হইলে F9 চেপে ধরে বললেই লেখা হবে।")
+			setTranscript("১) মাইক: ✓ শোনা যাচ্ছে (level 0.120)\n২) বাংলা model: ✓ Available আছে, checksum ঠিক\n২) English model: ✗ Available নাই — Download button চাপো\n৩) Engine: ✓ চলতেছে\n৪) নমুনা লেখা: ✓ আসসালামু আলাইকুম বস…")
+			refreshModels()
 		case "error":
 			setStatus("কিছু শোনা যায় নাই", "F9 চেপে ধরে পুরা কথাটা বলো, তারপর ছাড়ো। বাংলা = F9, English = F10।")
 		case "models-none":
@@ -1464,18 +1862,29 @@ func runDictation() {
 
 		setStatus("চালু হচ্ছে…", "একটু অপেক্ষা করো।")
 		go func() {
+			ctx := registerCancel("startup model check")
+			defer clearCancel()
 			dir := appDir()
-			if _, err := enginePath(dir); err != nil {
+			engine, err := enginePath(dir)
+			if err != nil {
 				setStatus("Error হইছে", err.Error())
+				return
+			}
+			if err := engineProbe(ctx, engine); err != nil {
+				setStatus("Engine চলতেছে না!", err.Error()+" — Test করো চাপো, log পাঠাও।")
+				logLine("STARTUP engine probe failed %v", err)
+				postUI(wmShowWindow)
 				return
 			}
 			mu.Lock()
 			busy = true
 			mu.Unlock()
-			_, err := ensureModel(dir, models["bn"]) // visible progress
+			_, err = ensureModelCtx(ctx, dir, models["bn"]) // visible progress
 			mu.Lock()
 			busy = false
 			mu.Unlock()
+			invalidateModelCache()
+			postUI(wmStatusUpdate)
 			if err != nil {
 				setStatus("বাংলা model download হইলো না", err.Error()+" — internet দেখে app আবার চালাও।")
 				setProgress(-1)

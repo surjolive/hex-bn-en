@@ -25,12 +25,15 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -38,6 +41,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -100,34 +104,98 @@ func setLevel(rms float64) {
 }
 
 var (
-	logMu   sync.Mutex
-	logFile *os.File
+	logMu    sync.Mutex
+	logFiles []*os.File
 )
 
+// initLog opens BOTH log locations (next to the EXE and in
+// %LOCALAPPDATA%\hex-bn-en) so a log exists wherever Boss looks,
+// even if one folder is not writable (e.g. Program Files).
 func initLog() string {
 	paths := []string{}
 	if exe, err := os.Executable(); err == nil {
 		paths = append(paths, filepath.Join(filepath.Dir(exe), "hex-dictate.log"))
 	}
 	paths = append(paths, filepath.Join(appDir(), "hex-dictate.log"))
+	seen := map[string]bool{}
+	first := ""
 	for _, p := range paths {
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
 		if f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
-			logFile = f
-			logLine("=== hex-dictate started %s ===", time.Now().Format("2006-01-02 15:04:05"))
-			return p
+			logFiles = append(logFiles, f)
+			if first == "" {
+				first = p
+			}
 		}
 	}
-	return ""
+	logLine("=== hex-dictate started %s logs=%v ===", time.Now().Format("2006-01-02 15:04:05"), paths)
+	return first
 }
 
 func logLine(format string, args ...any) {
 	logMu.Lock()
 	defer logMu.Unlock()
-	if logFile != nil {
-		fmt.Fprintf(logFile, "%s ", time.Now().Format("15:04:05"))
-		fmt.Fprintf(logFile, format+"\n", args...)
-		logFile.Sync()
+	line := time.Now().Format("15:04:05.000") + " " + fmt.Sprintf(format, args...) + "\n"
+	for _, f := range logFiles {
+		f.WriteString(line)
+		f.Sync()
 	}
+}
+
+// ---------- cancel registry (Cancel button / watchdog) ----------
+//
+// Exactly one heavy job (download / model verify / transcription /
+// self-test) runs at a time; its context cancel func is registered
+// here so the window's Cancel button can always stop it and the app
+// recovers to Ready instead of hanging in "busy" forever.
+
+var (
+	cancelMu     sync.Mutex
+	cancelFn     context.CancelFunc
+	cancelWhat   string
+	busySince    atomic.Int64 // unix nano, 0 = not busy
+	heartbeatSeq atomic.Int64
+)
+
+func registerCancel(what string) context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancelMu.Lock()
+	cancelFn, cancelWhat = cancel, what
+	cancelMu.Unlock()
+	busySince.Store(time.Now().UnixNano())
+	logLine("BUSY start %s", what)
+	return ctx
+}
+
+func clearCancel() {
+	cancelMu.Lock()
+	cancelFn, cancelWhat = nil, ""
+	cancelMu.Unlock()
+	busySince.Store(0)
+	logLine("BUSY done")
+}
+
+// cancelBusy stops the current heavy job. Returns what was cancelled.
+func cancelBusy() string {
+	cancelMu.Lock()
+	fn, what := cancelFn, cancelWhat
+	cancelMu.Unlock()
+	if fn != nil {
+		logLine("CANCEL requested: %s", what)
+		fn()
+		return what
+	}
+	return ""
+}
+
+func busyElapsed() time.Duration {
+	if t := busySince.Load(); t != 0 {
+		return time.Since(time.Unix(0, t))
+	}
+	return 0
 }
 
 // ---------- hold-to-talk AND tap-to-toggle decision logic ----------
@@ -341,19 +409,91 @@ func appDir() string {
 	return dir
 }
 
+// modelPresent: exact size AND GGUF magic header. A partial or
+// corrupt file (interrupted download, disk error) counts as NOT
+// available, so the window shows Download again instead of the
+// engine hanging/crashing on a bad model.
 func modelPresent(dir string, m model) (string, bool) {
 	p := filepath.Join(dir, "models", m.file)
 	st, err := os.Stat(p)
 	if err != nil {
 		return p, false
 	}
-	if m.sizeBytes > 0 {
-		return p, st.Size() == m.sizeBytes
+	if m.sizeBytes > 0 && st.Size() != m.sizeBytes {
+		return p, false
 	}
-	return p, st.Size() > 100<<20
+	if st.Size() < 100<<20 {
+		return p, false
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return p, false
+	}
+	defer f.Close()
+	magic := make([]byte, 4)
+	if _, err := f.ReadAt(magic, 0); err != nil || string(magic) != "GGUF" {
+		logLine("MODEL bad magic %s %q", p, magic)
+		return p, false
+	}
+	return p, true
 }
 
+// verifyModelSHA full checksum in a worker goroutine with visible
+// progress; cancellable. Used by the self-test.
+func verifyModelSHA(ctx context.Context, path string, m model) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, _ := f.Stat()
+	total := st.Size()
+	h := sha256.New()
+	buf := make([]byte, 4<<20)
+	var done int64
+	last := time.Time{}
+	for {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("বাতিল করা হইছে")
+		default:
+		}
+		n, rerr := f.Read(buf)
+		if n > 0 {
+			h.Write(buf[:n])
+			done += int64(n)
+			if time.Since(last) > 500*time.Millisecond {
+				last = time.Now()
+				pct := float64(done) * 100 / float64(total)
+				setProgress(pct)
+				setStatus(fmt.Sprintf("Model যাচাই হচ্ছে… %s  %.0f%%", m.name, pct),
+					"Checksum মিলাইতেছি — window আটকাবে না, চাইলে Cancel চাপো।")
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return rerr
+		}
+	}
+	setProgress(-1)
+	if m.sha != "" && hex.EncodeToString(h.Sum(nil)) != m.sha {
+		return fmt.Errorf("checksum মিলে নাই — model নষ্ট, আবার download লাগবে")
+	}
+	logLine("MODEL sha OK %s", m.lang)
+	return nil
+}
+
+func netDialer() *net.Dialer { return &net.Dialer{Timeout: 15 * time.Second} }
+
+var downloadStallTimeout = 30 * time.Second
+
 func download(m model, dst string) error {
+	return downloadCtx(context.Background(), m, dst)
+}
+
+func downloadCtx(ctx context.Context, m model, dst string) error {
 	tmp := dst + ".part"
 	var have int64
 	if st, err := os.Stat(tmp); err == nil {
@@ -367,11 +507,17 @@ func download(m model, dst string) error {
 		fmt.Sprintf("প্রথমবার একবারই হবে (~%d MB)। শেষ না হওয়া পর্যন্ত অপেক্ষা করো।", m.sizeMB()))
 	logLine("DOWNLOAD start %s have=%d url=%s", m.lang, have, m.url)
 
-	req, _ := http.NewRequest("GET", m.url, nil)
+	req, _ := http.NewRequestWithContext(ctx, "GET", m.url, nil)
 	if have > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
 	}
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{Transport: &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           netDialer().DialContext,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+	}}
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("internet পাওয়া যাচ্ছে না: %v", err)
 	}
@@ -396,7 +542,8 @@ func download(m model, dst string) error {
 		return err
 	}
 	h := sha256.New()
-	if have > 0 { // hash the resumed part too
+	if have > 0 { // hash the resumed part too (worker thread, visible)
+		setStatus("আগের download যাচাই হচ্ছে…", fmt.Sprintf("%d MB আগেই নামছে, checksum মিলাইতেছি।", have/1000000))
 		old, err := os.Open(tmp)
 		if err == nil {
 			io.Copy(h, old)
@@ -407,9 +554,32 @@ func download(m model, dst string) error {
 	done := have
 	start := time.Now()
 	lastReport := time.Time{}
+	// Stall watchdog: a dead connection must not hang the app in
+	// "busy" forever (Boss: model download-এর পর Not Responding).
+	var lastByte atomic.Int64
+	lastByte.Store(time.Now().UnixNano())
+	stallCtx, stallCancel := context.WithCancel(ctx)
+	defer stallCancel()
+	go func() {
+		t := time.NewTicker(2 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-stallCtx.Done():
+				return
+			case <-t.C:
+				if time.Since(time.Unix(0, lastByte.Load())) > downloadStallTimeout {
+					logLine("DOWNLOAD stall >%s, aborting", downloadStallTimeout)
+					resp.Body.Close()
+					return
+				}
+			}
+		}
+	}()
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			lastByte.Store(time.Now().UnixNano())
 			if _, werr := f.Write(buf[:n]); werr != nil {
 				f.Close()
 				return werr
@@ -430,6 +600,9 @@ func download(m model, dst string) error {
 		}
 		if rerr != nil {
 			f.Close()
+			if ctx.Err() != nil {
+				return fmt.Errorf("বাতিল করা হইছে (%d MB হইছিল, আবার download দিলে ওখান থেকেই শুরু হবে)", done/1000000)
+			}
 			return fmt.Errorf("download মাঝপথে থামলো (%d MB হইছিল) — আবার চালালে ওখান থেকেই শুরু হবে: %v", done/1000000, rerr)
 		}
 	}
@@ -450,11 +623,23 @@ func download(m model, dst string) error {
 }
 
 func ensureModel(dir string, m model) (string, error) {
+	return ensureModelCtx(context.Background(), dir, m)
+}
+
+func ensureModelCtx(ctx context.Context, dir string, m model) (string, error) {
 	p, ok := modelPresent(dir, m)
 	if ok {
 		return p, nil
 	}
-	return p, download(m, p)
+	if st, err := os.Stat(p); err == nil && st.Size() > 0 {
+		// Corrupt/partial model file: move aside so Download is clean
+		// and the engine never sees it.
+		bad := fmt.Sprintf("%s.bad-%d", p, time.Now().Unix())
+		logLine("MODEL corrupt size=%d want=%d, moving to %s", st.Size(), m.sizeBytes, bad)
+		os.Rename(p, bad)
+		setStatus("Model নষ্ট ছিল, আবার download হবে", m.name+" — আগের নষ্ট file সরাইয়া রাখছি।")
+	}
+	return p, downloadCtx(ctx, m, p)
 }
 
 // ---------- transcription ----------
@@ -463,26 +648,113 @@ func ensureModel(dir string, m model) (string, error) {
 // returned as ("", nil) so the caller can show a clear message
 // instead of silently pasting nothing.
 func transcribe(engine, modelPath string, m model, wav string) (string, error) {
+	return transcribeCtx(context.Background(), engine, modelPath, m, wav, 10*time.Minute, nil)
+}
+
+// transcribeCtx runs the engine as a child process with a hard
+// timeout and cancellation. The old build used cmd.Output() with NO
+// timeout: if the engine hung (slow CPU model load, bad model,
+// unsupported CPU instructions), busy stayed true forever and every
+// F9 press did nothing — Boss's "Not Responding / voice does
+// nothing". Now: elapsed timer ticks, Cancel kills the engine, and
+// a hang becomes a clear Bengali error + back to Ready.
+func transcribeCtx(ctx context.Context, engine, modelPath string, m model, wav string,
+	timeout time.Duration, tick func(elapsed time.Duration)) (string, error) {
 	args := []string{"-m", modelPath, "-q"}
 	if m.lang == "en" { // Bengali model is Bengali-only; forced bn rejected
 		args = append(args, "-l", "en")
 	}
 	args = append(args, wav)
-	cmd := exec.Command(engine, args...)
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, engine, args...)
 	hideWindow(cmd)
-	out, err := cmd.Output()
-	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
-			return "", fmt.Errorf("%s", strings.TrimSpace(string(ee.Stderr)))
-		}
-		return "", err
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	// If the engine is killed but a child/pipe lingers, Wait must
+	// still return promptly — otherwise timeout/cancel don't work.
+	cmd.WaitDelay = 2 * time.Second
+	start := time.Now()
+	logLine("ENGINE start %s model=%s wav=%s timeout=%s", engine, modelPath, wav, timeout)
+	if err := cmd.Start(); err != nil {
+		return "", fmt.Errorf("engine চালু হইলো না: %v", err)
 	}
-	for _, l := range strings.Split(string(out), "\n") {
+	logLine("ENGINE pid=%d", cmd.Process.Pid)
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	var err error
+loop:
+	for {
+		select {
+		case err = <-done:
+			break loop
+		case <-ticker.C:
+			if tick != nil {
+				tick(time.Since(start))
+			}
+			logLine("ENGINE running %.0fs", time.Since(start).Seconds())
+		}
+	}
+	elapsed := time.Since(start)
+	if ctx.Err() != nil {
+		logLine("ENGINE cancelled after %s", elapsed)
+		return "", fmt.Errorf("বাতিল করা হইছে")
+	}
+	if runCtx.Err() == context.DeadlineExceeded {
+		logLine("ENGINE TIMEOUT after %s stderr=%q", elapsed, tailStr(stderr.String(), 500))
+		return "", fmt.Errorf("লেখা বানাইতে বেশি সময় লাগতেছে (%s) — থামাইয়া দিলাম। ছোট করে আবার বলো, অথবা Test করো button-এ দেখো কোথায় আটকায়।", elapsed.Round(time.Second))
+	}
+	if err != nil {
+		logLine("ENGINE exit err=%v after %s stderr=%q", err, elapsed, tailStr(stderr.String(), 500))
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("%s", tailStr(msg, 300))
+	}
+	logLine("ENGINE done %.1fs", elapsed.Seconds())
+	for _, l := range strings.Split(stdout.String(), "\n") {
 		if strings.HasPrefix(l, "text: ") {
 			return strings.TrimSpace(strings.TrimPrefix(l, "text: ")), nil
 		}
 	}
 	return "", nil // engine heard nothing usable
+}
+
+func tailStr(s string, n int) string {
+	if len(s) > n {
+		return "…" + s[len(s)-n:]
+	}
+	return s
+}
+
+// engineProbe checks the engine binary actually runs on this CPU
+// (no args = prints usage and exits). A hang or illegal-instruction
+// crash is reported instead of freezing dictation later.
+func engineProbe(ctx context.Context, engine string) error {
+	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, engine)
+	hideWindow(cmd)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := cmd.Run()
+	if runCtx.Err() == context.DeadlineExceeded {
+		return fmt.Errorf("engine চালু হইয়া আটকাইয়া গেছে (15 সেকেন্ডে সাড়া নাই)")
+	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("বাতিল করা হইছে")
+	}
+	// usage error exit is expected and proves it runs
+	logLine("ENGINE probe ok err=%v out=%.80q", err, out.String())
+	if err != nil && !strings.Contains(out.String(), "usage:") {
+		return fmt.Errorf("engine চলতেছে না: %v", err)
+	}
+	return nil
 }
 
 func enginePath(dir string) (string, error) {
