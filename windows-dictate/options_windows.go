@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -38,6 +39,7 @@ const (
 	mbYesNoCancel   = 0x00000003
 	mbIconQuestion  = 0x00000020
 	mbIconInfo      = 0x00000040
+	mbIconError     = 0x00000010
 	mbSetForeground = 0x00010000
 	idYes           = 6
 	idNo            = 7
@@ -193,11 +195,34 @@ func micDevices() []string {
 	return names
 }
 
+// Mic device names are cached by a background goroutine: waveIn
+// enumeration can block for seconds on a broken/Bluetooth audio
+// driver, and it must never run on the UI thread.
+var micCacheMu sync.Mutex
+var micCache []string
+
+func refreshMicCacheAsync() {
+	safeGo("mic-enum", func() {
+		devs := micDevices()
+		micCacheMu.Lock()
+		micCache = devs
+		micCacheMu.Unlock()
+		logLine("MIC devices=%v", devs)
+		postUI(wmStatusUpdate)
+	})
+}
+
+func cachedMicDevices() []string {
+	micCacheMu.Lock()
+	defer micCacheMu.Unlock()
+	return append([]string(nil), micCache...)
+}
+
 func micLabel() string {
 	if settingMic < 0 {
 		return "Default (Windows-এরটা)"
 	}
-	devs := micDevices()
+	devs := cachedMicDevices()
 	if settingMic < len(devs) {
 		name := devs[settingMic]
 		if len([]rune(name)) > 28 {
@@ -205,11 +230,14 @@ func micLabel() string {
 		}
 		return name
 	}
-	return "Default (Windows-এরটা)"
+	return "Mic " + fmt.Sprint(settingMic+1)
 }
 
 func cycleMic() {
-	devs := micDevices()
+	devs := cachedMicDevices()
+	if len(devs) == 0 {
+		refreshMicCacheAsync() // maybe enumeration just hasn't run
+	}
 	if len(devs) == 0 {
 		setStatus("কোনো mic পাওয়া যায় নাই", "Mic লাগানো আছে কিনা আর Windows Settings → Privacy → Microphone ON আছে কিনা দেখো।")
 		return
@@ -251,7 +279,7 @@ func deleteModelsAction() {
 	if r != idYes {
 		return
 	}
-	go func() {
+	safeGo("worker", func() {
 		freed, err := deleteModelFiles(appDir())
 		invalidateModelCache()
 		postUI(wmStatusUpdate)
@@ -261,7 +289,7 @@ func deleteModelsAction() {
 		}
 		setStatus("Model মুছে ফেলা হইছে", fmt.Sprintf("%.1f GB জায়গা খালি হইলো। বলতে গেলে আবার download হবে।", float64(freed)/1e9))
 		logLine("MODELS deleted freed=%d", freed)
-	}()
+	})
 }
 
 func aboutBox() {
@@ -279,10 +307,13 @@ func aboutBox() {
 
 func checkUpdate() {
 	setStatus("Update দেখতেছি…", "GitHub-এ নতুন version আছে কিনা যাচাই হইতেছে।")
-	go func() {
+	safeGo("worker", func() {
 		client := &http.Client{Timeout: 20 * time.Second}
-		req, _ := http.NewRequest("GET",
-			"https://api.github.com/repos/"+updateRepo+"/releases/latest", nil)
+		api := os.Getenv("HEX_UPDATE_API")
+		if api == "" {
+			api = "https://api.github.com/repos/" + updateRepo + "/releases/latest"
+		}
+		req, _ := http.NewRequest("GET", api, nil)
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("User-Agent", "hex-dictate/"+appVersion)
 		resp, err := client.Do(req)
@@ -314,7 +345,7 @@ func checkUpdate() {
 			setStatus("সর্বশেষ version-ই আছে ✓",
 				"তোমার version "+appVersion+", GitHub-এ সর্বশেষ "+rel.TagName+"। Update লাগবে না।")
 		}
-	}()
+	})
 }
 
 // ---------- Windows Apps (uninstall) registry entry ----------

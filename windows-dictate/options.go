@@ -17,7 +17,7 @@ import (
 	"strings"
 )
 
-const appVersion = "1.1.0"
+const appVersion = "1.2.0"
 const appName = "Hex Dictate — বাংলা + English"
 const updateRepo = "surjolive/hex-bn-en"
 
@@ -198,4 +198,56 @@ func selfDeleteBatch(exe, appDirPath string, removeAppDir bool) string {
 	}
 	b.WriteString("del /f /q \"%~f0\" >nul 2>&1\r\n")
 	return b.String()
+}
+
+// ---------- startup freeze fix (v1.2.0) ----------
+
+// takeoverDecision: what a newly started copy should do when another
+// copy already holds the single-instance mutex. Boss's old copy froze
+// at startup ("Not Responding") and every new launch just focused the
+// frozen window and exited, so the fix could never start. Now: a
+// responsive same-version copy is focused; a frozen copy, or any
+// older-version copy, is terminated and replaced.
+func takeoverDecision(existingVersion, myVersion string, responsive bool) string {
+	if existingVersion != "" && compareVersions(existingVersion, myVersion) < 0 {
+		return "replace" // older build (possibly the frozen one)
+	}
+	if !responsive {
+		return "replace" // frozen: window does not answer
+	}
+	return "focus"
+}
+
+// clampScroll keeps the vertical scroll offset inside the content.
+func clampScroll(offset, contentH, viewH int) int {
+	maxOff := contentH - viewH
+	if maxOff < 0 {
+		maxOff = 0
+	}
+	if offset < 0 {
+		return 0
+	}
+	if offset > maxOff {
+		return maxOff
+	}
+	return offset
+}
+
+// fitWindowSize caps the window to the work area so it always fits
+// 1366x768 at 100%/125%/150% DPI (content scrolls when capped).
+func fitWindowSize(wantW, wantH, workW, workH int) (int, int) {
+	w, h := wantW, wantH
+	if workW > 0 && w > workW-8 {
+		w = workW - 8
+	}
+	if workH > 0 && h > workH-8 {
+		h = workH - 8
+	}
+	if w < 320 {
+		w = 320
+	}
+	if h < 300 {
+		h = 300
+	}
+	return w, h
 }

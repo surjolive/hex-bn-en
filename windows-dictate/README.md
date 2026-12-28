@@ -48,7 +48,18 @@ work. Real quit: tray icon right-click → Exit.
     না থাকলে পাশে "Download করো" button (progress window-তেই);
     থাকলে button disabled "Ready ✓" — download লাগবে না।
 
-13. **সব অপশন (v1.1.0):** Window-তে Minimize (taskbar), Tray-তে
+13. **v1.2.0 — "Not Responding" freeze fix:** আগের version window
+    খুলে "চালু হচ্ছে…" অবস্থায় আটকাইয়া যাইতো (Go goroutine OS
+    thread বদলাইলে Win32 window-র message pump অন্য thread-এ চলে
+    যাইতো)। এখন UI thread lock করা, window ১ সেকেন্ডের আগেই
+    খোলে, চালু হওয়ার সময় spinner + সেকেন্ড + কোন step চলতেছে
+    দেখায়, ১০ সেকেন্ডের বেশি লাগলে watchdog বাংলায় জানায়।
+    পুরনো আটকানো copy চলতে থাকলে নতুনটা নিজে ওইটা বন্ধ করে
+    চালু হয় — Task Manager লাগবে না। Title-এ version দেখা যায়
+    (v1.2.0)। ছোট screen / বেশি DPI-তেও window fit হয়, scroll
+    করা যায়। যেকোনো error হইলে বাংলায় message + log, app
+    crash/freeze হবে না।
+14. **সব অপশন:** Window-তে Minimize (taskbar), Tray-তে
     minimize, Exit / পুরোপুরি বন্ধ button। Tray icon right-click:
     Open, বাংলা, English, Hotkey pause/resume, Settings, Test করো,
     Minimize, Update, About, Restart, Uninstall, Exit। Hotkey
@@ -57,7 +68,7 @@ work. Real quit: tray icon right-click → Exit.
     Log folder / Model folder খোলা যায়, Model মুছে ~1.6 GB জায়গা
     খালি করা যায়, Update check GitHub release দেখে, About-এ
     version/credit।
-14. **Uninstall:** window-র লালচে Uninstall button, tray menu, অথবা
+15. **Uninstall:** window-র লালচে Uninstall button, tray menu, অথবা
     Windows Settings → Apps → "Hex Dictate" → Uninstall। Confirm
     dialog-এ কী কী মুছবে লেখা থাকে: desktop icon, autostart,
     settings/log/engine, Apps entry, আর exe file নিজেই। Model

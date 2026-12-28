@@ -16,6 +16,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -70,54 +72,65 @@ var (
 	gdi32    = syscall.NewLazyDLL("gdi32.dll")
 	comctl32 = syscall.NewLazyDLL("comctl32.dll")
 
-	pRegisterClassExW    = user32.NewProc("RegisterClassExW")
-	pCreateWindowExW     = user32.NewProc("CreateWindowExW")
-	pDefWindowProcW      = user32.NewProc("DefWindowProcW")
-	pGetMessageW         = user32.NewProc("GetMessageW")
-	pTranslateMessage    = user32.NewProc("TranslateMessage")
-	pDispatchMessageW    = user32.NewProc("DispatchMessageW")
-	pRegisterHotKey      = user32.NewProc("RegisterHotKey")
-	pLoadIconW           = user32.NewProc("LoadIconW")
-	pLoadCursorW         = user32.NewProc("LoadCursorW")
-	pGetCursorPos        = user32.NewProc("GetCursorPos")
-	pCreatePopupMenu     = user32.NewProc("CreatePopupMenu")
-	pAppendMenuW         = user32.NewProc("AppendMenuW")
-	pTrackPopupMenu      = user32.NewProc("TrackPopupMenu")
-	pDestroyMenu         = user32.NewProc("DestroyMenu")
-	pSetForegroundWindow = user32.NewProc("SetForegroundWindow")
-	pGetForegroundWindow = user32.NewProc("GetForegroundWindow")
-	pGetWindowTextW      = user32.NewProc("GetWindowTextW")
-	pPostQuitMessage     = user32.NewProc("PostQuitMessage")
-	pPostMessageW        = user32.NewProc("PostMessageW")
-	pSendMessageW        = user32.NewProc("SendMessageW")
-	pShowWindow          = user32.NewProc("ShowWindow")
-	pSetWindowTextW      = user32.NewProc("SetWindowTextW")
-	pSetWindowPos        = user32.NewProc("SetWindowPos")
-	pFindWindowW         = user32.NewProc("FindWindowW")
-	pMessageBoxW         = user32.NewProc("MessageBoxW")
-	pOpenClipboard       = user32.NewProc("OpenClipboard")
-	pCloseClipboard      = user32.NewProc("CloseClipboard")
-	pEmptyClipboard      = user32.NewProc("EmptyClipboard")
-	pGetClipboardData    = user32.NewProc("GetClipboardData")
-	pSetClipboardData    = user32.NewProc("SetClipboardData")
-	pSendInput           = user32.NewProc("SendInput")
-	pSetWindowsHookExW   = user32.NewProc("SetWindowsHookExW")
-	pCallNextHookEx      = user32.NewProc("CallNextHookEx")
-	pUnhookWindowsHookEx = user32.NewProc("UnhookWindowsHookEx")
-	pGetAsyncKeyState    = user32.NewProc("GetAsyncKeyState")
-	pGetSystemMetrics    = user32.NewProc("GetSystemMetrics")
-	pEnableWindow        = user32.NewProc("EnableWindow")
-	pSetTimer            = user32.NewProc("SetTimer")
-	pRedrawWindow        = user32.NewProc("RedrawWindow")
+	pRegisterClassExW              = user32.NewProc("RegisterClassExW")
+	pCreateWindowExW               = user32.NewProc("CreateWindowExW")
+	pDefWindowProcW                = user32.NewProc("DefWindowProcW")
+	pGetMessageW                   = user32.NewProc("GetMessageW")
+	pTranslateMessage              = user32.NewProc("TranslateMessage")
+	pDispatchMessageW              = user32.NewProc("DispatchMessageW")
+	pRegisterHotKey                = user32.NewProc("RegisterHotKey")
+	pLoadIconW                     = user32.NewProc("LoadIconW")
+	pLoadCursorW                   = user32.NewProc("LoadCursorW")
+	pGetCursorPos                  = user32.NewProc("GetCursorPos")
+	pCreatePopupMenu               = user32.NewProc("CreatePopupMenu")
+	pAppendMenuW                   = user32.NewProc("AppendMenuW")
+	pTrackPopupMenu                = user32.NewProc("TrackPopupMenu")
+	pDestroyMenu                   = user32.NewProc("DestroyMenu")
+	pSetForegroundWindow           = user32.NewProc("SetForegroundWindow")
+	pGetForegroundWindow           = user32.NewProc("GetForegroundWindow")
+	pGetWindowTextW                = user32.NewProc("GetWindowTextW")
+	pPostQuitMessage               = user32.NewProc("PostQuitMessage")
+	pPostMessageW                  = user32.NewProc("PostMessageW")
+	pSendMessageW                  = user32.NewProc("SendMessageW")
+	pShowWindow                    = user32.NewProc("ShowWindow")
+	pSetWindowTextW                = user32.NewProc("SetWindowTextW")
+	pSetWindowPos                  = user32.NewProc("SetWindowPos")
+	pFindWindowW                   = user32.NewProc("FindWindowW")
+	pMessageBoxW                   = user32.NewProc("MessageBoxW")
+	pOpenClipboard                 = user32.NewProc("OpenClipboard")
+	pCloseClipboard                = user32.NewProc("CloseClipboard")
+	pEmptyClipboard                = user32.NewProc("EmptyClipboard")
+	pGetClipboardData              = user32.NewProc("GetClipboardData")
+	pSetClipboardData              = user32.NewProc("SetClipboardData")
+	pSendInput                     = user32.NewProc("SendInput")
+	pSetWindowsHookExW             = user32.NewProc("SetWindowsHookExW")
+	pCallNextHookEx                = user32.NewProc("CallNextHookEx")
+	pUnhookWindowsHookEx           = user32.NewProc("UnhookWindowsHookEx")
+	pGetAsyncKeyState              = user32.NewProc("GetAsyncKeyState")
+	pGetSystemMetrics              = user32.NewProc("GetSystemMetrics")
+	pEnableWindow                  = user32.NewProc("EnableWindow")
+	pSetTimer                      = user32.NewProc("SetTimer")
+	pRedrawWindow                  = user32.NewProc("RedrawWindow")
+	pSendMessageTimeoutW           = user32.NewProc("SendMessageTimeoutW")
+	pSystemParametersInfoW         = user32.NewProc("SystemParametersInfoW")
+	pSetScrollInfo                 = user32.NewProc("SetScrollInfo")
+	pGetScrollInfo                 = user32.NewProc("GetScrollInfo")
+	pMoveWindow                    = user32.NewProc("MoveWindow")
+	pSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
+	pSetProcessDPIAware            = user32.NewProc("SetProcessDPIAware")
 
-	pGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
-	pCreateMutexW     = kernel32.NewProc("CreateMutexW")
-	pGetLastError     = kernel32.NewProc("GetLastError")
-	pGlobalAlloc      = kernel32.NewProc("GlobalAlloc")
-	pGlobalLock       = kernel32.NewProc("GlobalLock")
-	pGlobalUnlock     = kernel32.NewProc("GlobalUnlock")
-	pGlobalSize       = kernel32.NewProc("GlobalSize")
-	pBeep             = kernel32.NewProc("Beep")
+	pGetModuleHandleW           = kernel32.NewProc("GetModuleHandleW")
+	pCreateMutexW               = kernel32.NewProc("CreateMutexW")
+	pGetLastError               = kernel32.NewProc("GetLastError")
+	pGlobalAlloc                = kernel32.NewProc("GlobalAlloc")
+	pGlobalLock                 = kernel32.NewProc("GlobalLock")
+	pGlobalUnlock               = kernel32.NewProc("GlobalUnlock")
+	pGlobalSize                 = kernel32.NewProc("GlobalSize")
+	pBeep                       = kernel32.NewProc("Beep")
+	pOpenProcess                = kernel32.NewProc("OpenProcess")
+	pTerminateProcess           = kernel32.NewProc("TerminateProcess")
+	pQueryFullProcessImageNameW = kernel32.NewProc("QueryFullProcessImageNameW")
+	pWaitForSingleObject        = kernel32.NewProc("WaitForSingleObject")
 
 	pWaveInOpen          = winmm.NewProc("waveInOpen")
 	pWaveInPrepareHeader = winmm.NewProc("waveInPrepareHeader")
@@ -153,7 +166,12 @@ const (
 	wmLevelUpdate    = 0x8003
 	wmKeyEvent       = 0x8004
 	wmShowWindow     = 0x8005
+	wmQuitApp        = 0x8006
 	wmTimer          = 0x0113
+	wmVScroll        = 0x0115
+	wmMouseWheel     = 0x020A
+	wmSize           = 0x0005
+	wsVScroll        = 0x00200000
 	wmRButtonUp      = 0x0205
 	wmLButtonUp      = 0x0202
 	wmLButtonDblClk  = 0x0203
@@ -481,12 +499,15 @@ func refreshUI() {
 		pShowWindow.Call(hProgress, swShowNoActivate)
 		pSendMessageW.Call(hProgress, pbmSetPos, uintptr(int(pct)), 0)
 	}
-	trayTip("Hex Dictate — " + title)
+	trayTip("Hex Dictate v" + appVersion + " — " + title)
 	refreshModels()
 	if hBtnCancel != 0 {
-		mu.Lock()
-		active := busy || recording || starting
-		mu.Unlock()
+		// TryLock: the UI thread must NEVER wait on a worker.
+		active := true
+		if mu.TryLock() {
+			active = busy || recording || starting
+			mu.Unlock()
+		}
 		if active {
 			pEnableWindow.Call(hBtnCancel, 1)
 		} else {
@@ -499,9 +520,12 @@ func refreshUI() {
 // 1 = force available (screenshots/tests).
 var demoModelBn, demoModelEn = -1, -1
 
-var modelCacheMu sync.Mutex
-var modelCache = map[string]bool{}
-var modelCacheAt time.Time
+// Model availability is checked ONLY in a background goroutine
+// (stat + 4-byte magic read of an 850 MB file can stall on a slow or
+// antivirus-scanned disk). The UI thread reads these atomics, so
+// painting/status refresh can never block on disk IO.
+var modelAvailBn, modelAvailEn atomic.Bool
+var modelCheckOnce sync.Once
 
 func modelAvailable(lang string) bool {
 	if lang == "bn" && demoModelBn >= 0 {
@@ -510,29 +534,44 @@ func modelAvailable(lang string) bool {
 	if lang == "en" && demoModelEn >= 0 {
 		return demoModelEn == 1
 	}
-	modelCacheMu.Lock()
-	defer modelCacheMu.Unlock()
-	if time.Since(modelCacheAt) < 2*time.Second {
-		if v, ok := modelCache[lang]; ok {
-			return v
-		}
-	} else {
-		modelCache = map[string]bool{}
-		modelCacheAt = time.Now()
+	if lang == "bn" {
+		return modelAvailBn.Load()
 	}
-	_, ok := modelPresent(appDir(), models[lang])
-	modelCache[lang] = ok
-	return ok
+	return modelAvailEn.Load()
 }
 
+// refreshModelCacheNow does the real disk check. Background only.
+func refreshModelCacheNow() {
+	dir := appDir()
+	_, bn := modelPresent(dir, models["bn"])
+	_, en := modelPresent(dir, models["en"])
+	modelAvailBn.Store(bn)
+	modelAvailEn.Store(en)
+}
+
+func startModelChecker() {
+	modelCheckOnce.Do(func() {
+		safeGo("worker", func() {
+			for {
+				refreshModelCacheNow()
+				postUI(wmStatusUpdate)
+				time.Sleep(3 * time.Second)
+			}
+		})
+	})
+}
+
+// invalidateModelCache: re-check soon, in the background.
 func invalidateModelCache() {
-	modelCacheMu.Lock()
-	modelCacheAt = time.Time{}
-	modelCacheMu.Unlock()
+	safeGo("worker", func() {
+		refreshModelCacheNow()
+		postUI(wmStatusUpdate)
+	})
 }
 
 // refreshModels shows, for each model, "Available আছে ✓" or
 // "Available নাই" + a Download button (disabled once ready).
+// Reads only the atomic cache — zero disk IO on the UI thread.
 func refreshModels() {
 	if hModelBn == 0 {
 		return
@@ -562,7 +601,7 @@ func downloadModelBtn(lang string) {
 	}
 	busy = true
 	mu.Unlock()
-	go func() {
+	safeGo("worker", func() {
 		ctx := registerCancel("model download " + lang)
 		defer clearCancel()
 		defer func() {
@@ -581,7 +620,7 @@ func downloadModelBtn(lang string) {
 		setStatus(models[lang].name+" model Available আছে ✓",
 			"Ready — F9 বাংলা / F10 English। Cursor যেখানে, লেখা সেখানে।")
 		beep(990, 100)
-	}()
+	})
 }
 
 func refreshLevel() {
@@ -809,7 +848,7 @@ func doStartRecording(lang string, byPress bool) {
 		return
 	}
 	// Mic watchdog: no audio frames at all = permission/device problem.
-	go func() {
+	safeGo("worker", func() {
 		time.Sleep(1800 * time.Millisecond)
 		mu.Lock()
 		still := recording && session == mySession
@@ -828,8 +867,8 @@ func doStartRecording(lang string, byPress bool) {
 			beep(250, 350)
 			stopRecording()
 		}
-	}()
-	go func() {
+	})
+	safeGo("worker", func() {
 		time.Sleep((maxSeconds - 2) * time.Second)
 		mu.Lock()
 		still := recording && session == mySession
@@ -838,7 +877,7 @@ func doStartRecording(lang string, byPress bool) {
 			setStatus("2 মিনিট হইয়া গেছে", "লেখা বানাইতেছি…")
 			stopRecording()
 		}
-	}()
+	})
 }
 
 // stopRecording is UI-thread safe: state flip + worker goroutine.
@@ -1064,8 +1103,9 @@ func keyEvent(lang string, down bool) {
 		if held >= holdThresholdMs {
 			pendingStop = true
 		}
-		logLine("KEY lang=%s up while starting heldMs=%d pendingStop=%v", lang, held, pendingStop)
+		pd := pendingStop
 		mu.Unlock()
+		logLine("KEY lang=%s up while starting heldMs=%d pendingStop=%v", lang, held, pd)
 		return
 	}
 	if starting && down {
@@ -1073,8 +1113,9 @@ func keyEvent(lang string, down bool) {
 		return
 	}
 	act := decideKey(recording, startedByThisPress, busy, down, held)
-	logLine("KEY lang=%s down=%v heldMs=%d recording=%v busy=%v action=%d", lang, down, held, recording, busy, act)
+	isRec, isBusy := recording, busy
 	mu.Unlock()
+	logLine("KEY lang=%s down=%v heldMs=%d recording=%v busy=%v action=%d", lang, down, held, isRec, isBusy, act)
 	switch act {
 	case actStart:
 		startRecording(lang, true)
@@ -1111,6 +1152,14 @@ func buttonToggle(lang string) {
 }
 
 // ---------- keyboard hook (hold + tap, key-up detection) ----------
+
+var hookCbOnce sync.Once
+var hookCb uintptr
+
+func hookCallback() uintptr {
+	hookCbOnce.Do(func() { hookCb = syscall.NewCallback(hookProc) })
+	return hookCb
+}
 
 func hookProc(code int32, wParam, lParam uintptr) uintptr {
 	if code >= 0 && lParam != 0 {
@@ -1269,7 +1318,7 @@ func selfTest() {
 	}
 	busy = true
 	mu.Unlock()
-	go func() {
+	safeGo("worker", func() {
 		ctx := registerCancel("self-test")
 		defer clearCancel()
 		defer func() {
@@ -1392,7 +1441,7 @@ func selfTest() {
 		setProgress(-1)
 		setStatus("Test শেষ", "সব ✓ হইলে F9 চেপে ধরে বললেই লেখা হবে। ✗ থাকলে ওইটা ঠিক করো / log পাঠাও।")
 		beep(990, 100)
-	}()
+	})
 }
 
 // ---------- tray ----------
@@ -1565,22 +1614,81 @@ func makeFont(size int32, bold bool) uintptr {
 	return f
 }
 
+// Every child is remembered with its design position so the whole
+// content can scroll when the window is capped to a small screen
+// (1366x768 at 125%/150% DPI). Design content height:
+const contentH = 784
+
+type childPos struct {
+	hwnd       uintptr
+	x, y, w, h int
+}
+
+var children []childPos
+var scrollOff int
+var viewH = contentH
+
 func child(class, text string, style uintptr, x, y, w, h int, id uintptr, font uintptr) uintptr {
 	hwnd, _, _ := pCreateWindowExW.Call(0,
 		uintptr(unsafe.Pointer(u16(class))),
 		uintptr(unsafe.Pointer(u16(text))),
 		wsChild|wsVisible|style,
-		uintptr(x), uintptr(y), uintptr(w), uintptr(h),
+		uintptr(x), uintptr(y-scrollOff), uintptr(w), uintptr(h),
 		hwndMain, id, 0, 0)
 	if font != 0 {
 		pSendMessageW.Call(hwnd, 0x0030, font, 1) // WM_SETFONT
 	}
+	children = append(children, childPos{hwnd, x, y, w, h})
 	return hwnd
+}
+
+// applyScroll moves all children to the current scroll offset and
+// syncs the scrollbar. UI thread only; pure window moves, no IO.
+func applyScroll() {
+	scrollOff = clampScroll(scrollOff, contentH, viewH)
+	for _, c := range children {
+		pMoveWindow.Call(c.hwnd, uintptr(c.x), uintptr(c.y-scrollOff),
+			uintptr(c.w), uintptr(c.h), 1)
+	}
+	type scrollInfo struct {
+		cbSize, fMask     uint32
+		nMin, nMax, nPage int32
+		nPos, nTrackPos   int32
+	}
+	si := scrollInfo{cbSize: 28, fMask: 0x1 | 0x2 | 0x4, // RANGE|PAGE|POS
+		nMin: 0, nMax: int32(contentH - 1), nPage: int32(viewH), nPos: int32(scrollOff)}
+	pSetScrollInfo.Call(hwndMain, 1, uintptr(unsafe.Pointer(&si)), 1) // SB_VERT
+	redrawAll()
 }
 
 var bgBrush uintptr
 
-func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
+// Startup progress: background init publishes the current step;
+// the UI timer animates a spinner + elapsed seconds (heartbeat proof
+// and >10s watchdog). nil step = startup finished.
+var startupStep atomic.Value // string
+var startupSince time.Time
+
+func setStartupStep(step string) {
+	if step == "" {
+		startupStep.Store("")
+		return
+	}
+	startupStep.Store(step)
+	logLine("STARTUP step: %s", step)
+}
+
+func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) (ret uintptr) {
+	// A panic in any button/menu handler must not kill/freeze the
+	// app: log it, show Bengali error, keep pumping.
+	defer func() {
+		if r := recover(); r != nil {
+			logLine("PANIC in wndProc msg=0x%x: %v", message, r)
+			setStatus("একটা সমস্যা হইছিল, সামলাইয়া নিছি",
+				fmt.Sprintf("Error: %v — app চলতেছে, আবার চেষ্টা করো।", r))
+			ret = 0
+		}
+	}()
 	switch message {
 	case wmStatusUpdate:
 		refreshUI()
@@ -1597,6 +1705,9 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmShowWindow:
 		showMainWindow()
+		return 0
+	case wmQuitApp:
+		quitApp()
 		return 0
 	case wmHotkey: // fallback if hook unavailable
 		switch wParam {
@@ -1641,7 +1752,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		case idBtnDlEn:
 			downloadModelBtn("en")
 		case idBtnDesktop:
-			go func() {
+			safeGo("worker", func() {
 				if _, err := createDesktopShortcut(); err == nil {
 					setStatus("Desktop icon বানানো হইছে!",
 						"Desktop-এ \"Hex Dictate (বাংলা-English)\" icon-এ click করলেই চলবে।")
@@ -1649,7 +1760,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 				} else {
 					setStatus("Desktop icon বানানো গেল না", err.Error())
 				}
-			}()
+			})
 		case idChkAutostart:
 			r, _, _ := pSendMessageW.Call(hChkAutostart, bmGetCheck, 0, 0)
 			settingAutostart = r == 1
@@ -1711,20 +1822,62 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			logLine("HEARTBEAT ui-alive seq=%d recording=%v busy=%v busyElapsed=%s",
 				seq, isRec, isBusy, busyElapsed().Round(time.Second))
 		}
+		// Startup spinner + watchdog: animated proof the UI is alive
+		// while background init runs; a step over 10s is named.
+		if st := startupStep.Load(); st != nil && st.(string) != "" {
+			step := st.(string)
+			elapsed := time.Since(startupSince)
+			spin := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}[seq%10]
+			msg := fmt.Sprintf("%s %s — %d সেকেন্ড", spin, step, int(elapsed.Seconds()))
+			if elapsed > 10*time.Second {
+				msg += "। বেশি সময় লাগতেছে — চাইলে Cancel চাপো, না হইলে অপেক্ষা করো, window আটকায় নাই।"
+				if seq%40 == 0 {
+					logLine("STARTUP watchdog step=%q elapsed=%s ui-alive seq=%d", step, elapsed.Round(time.Second), seq)
+				}
+			}
+			pSetWindowTextW.Call(hDetail, uintptr(unsafe.Pointer(u16(msg))))
+		}
 		if isRec && !since.IsZero() {
 			secs := int(time.Since(since).Seconds())
 			pSetWindowTextW.Call(hDetail, uintptr(unsafe.Pointer(u16(
 				fmt.Sprintf("Recording %d সেকেন্ড / সর্বোচ্চ 120 — শেষ হলে key ছাড়ো বা আবার চাপো। Bar নড়লে শোনা যাচ্ছে।", secs)))))
 		}
-		if seq%120 == 0 && !demoMode && hookHandle != 0 {
+		if seq%240 == 0 && !demoMode && hookHandle != 0 {
 			pUnhookWindowsHookEx.Call(hookHandle)
 			hInst, _, _ := pGetModuleHandleW.Call(0)
-			h, _, _ := pSetWindowsHookExW.Call(13, syscall.NewCallback(hookProc), hInst, 0)
+			h, _, _ := pSetWindowsHookExW.Call(13, hookCallback(), hInst, 0)
 			if h != 0 {
 				hookHandle = h
 				logLine("HOOK re-installed (watchdog)")
 			}
 		}
+		return 0
+	case wmVScroll:
+		switch wParam & 0xFFFF {
+		case 0: // SB_LINEUP
+			scrollOff -= 40
+		case 1: // SB_LINEDOWN
+			scrollOff += 40
+		case 2: // SB_PAGEUP
+			scrollOff -= viewH
+		case 3: // SB_PAGEDOWN
+			scrollOff += viewH
+		case 5: // SB_THUMBTRACK
+			scrollOff = int(int32(wParam >> 16))
+		}
+		applyScroll()
+		return 0
+	case wmMouseWheel:
+		delta := int(int16(wParam >> 16))
+		scrollOff -= delta / 2
+		applyScroll()
+		return 0
+	case wmSize:
+		viewH = int(lParam>>16) & 0xFFFF
+		if viewH <= 0 {
+			viewH = contentH
+		}
+		applyScroll()
 		return 0
 	case wmClose:
 		hideToTray(true) // close = minimize to tray, keeps running
@@ -1778,26 +1931,44 @@ func createMainWindow() {
 	iccVal := icc{size: 8, flags: 0x20} // ICC_PROGRESS_CLASS
 	pInitCommonControlsEx.Call(uintptr(unsafe.Pointer(&iccVal)))
 
-	const W, H = 560, 824
-	sw, _, _ := pGetSystemMetrics.Call(0)
-	sh, _, _ := pGetSystemMetrics.Call(1)
-	x := int(sw) - W - 24
-	y := int(sh) - H - 48
+	// Fit the work area (taskbar excluded) at any DPI; content
+	// scrolls if capped. HEX_WIN_H forces a height (tests).
+	type rect struct{ l, t, r, b int32 }
+	var wa rect
+	workW, workH := 0, 0
+	if r, _, _ := pSystemParametersInfoW.Call(0x0030, 0, uintptr(unsafe.Pointer(&wa)), 0); r != 0 {
+		workW, workH = int(wa.r-wa.l), int(wa.b-wa.t)
+	}
+	if workW == 0 {
+		sw, _, _ := pGetSystemMetrics.Call(0)
+		sh, _, _ := pGetSystemMetrics.Call(1)
+		workW, workH = int(sw), int(sh)
+	}
+	W, H := fitWindowSize(584, 824, workW, workH) // +24 for scrollbar+borders
+	if v := os.Getenv("HEX_WIN_H"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 300 {
+			H = n
+		}
+	}
+	viewH = H - 40 // caption approx; WM_SIZE corrects it
+	x := int(wa.l) + workW - W - 24
+	y := int(wa.t) + workH - H - 12
 	if x < 0 {
 		x = 40
 	}
 	if y < 0 {
 		y = 0
 	}
+	logLine("WINDOW work=%dx%d size=%dx%d pos=%d,%d", workW, workH, W, H, x, y)
 	exStyle := uintptr(0) // normal window: taskbar button + minimize
 	if settingTopmost {
 		exStyle |= wsExTopmost
 	}
 	hwnd, _, _ := pCreateWindowExW.Call(exStyle,
 		uintptr(unsafe.Pointer(className)),
-		uintptr(unsafe.Pointer(u16("Hex Dictate — বাংলা + English"))),
-		wsPopup|wsCaption|wsSysMenu|wsMinimizeBox,
-		uintptr(x), uintptr(y), W, H, 0, 0, hInst, 0)
+		uintptr(unsafe.Pointer(u16("Hex Dictate v"+appVersion+" — বাংলা + English"))),
+		wsPopup|wsCaption|wsSysMenu|wsMinimizeBox|wsVScroll,
+		uintptr(x), uintptr(y), uintptr(W), uintptr(H), 0, 0, hInst, 0)
 	hwndMain = hwnd
 
 	fTitle := makeFont(22, true)
@@ -1805,7 +1976,7 @@ func createMainWindow() {
 	fNormal := makeFont(15, false)
 	fSmall := makeFont(13, false)
 
-	child("STATIC", "Hex Dictate — মুখে বলো, লেখা হবে", ssLeft, 18, 10, 524, 30, 0, fTitle)
+	child("STATIC", "Hex Dictate v"+appVersion+" — মুখে বলো, লেখা হবে", ssLeft, 18, 10, 524, 30, 0, fTitle)
 	hStatus = child("STATIC", uiTitle, ssLeft, 18, 42, 524, 28, 0, fStatus)
 	hDetail = child("STATIC", uiDetail, ssLeft, 18, 70, 524, 36, 0, fNormal)
 	hProgress = child("msctls_progress32", "", 0, 18, 108, 524, 18, 0, 0)
@@ -1867,104 +2038,276 @@ func createMainWindow() {
 	refreshOptionLabels()
 }
 
+// ---------- single instance with frozen/old-copy takeover ----------
+
+// instanceFile records pid+version of the running copy so a new copy
+// can tell a healthy same-version instance (focus it) from Boss's
+// frozen old copy (terminate + replace it). Without this, launching
+// the fixed EXE only focused the frozen window and exited.
+func instanceFile() string { return filepath.Join(appDir(), "instance.txt") }
+
+func writeInstanceFile() {
+	os.WriteFile(instanceFile(),
+		[]byte(fmt.Sprintf("%d\n%s\n%s\n", os.Getpid(), appVersion, exePath())), 0o644)
+}
+
+func readInstanceFile() (pid int, version string) {
+	data, err := os.ReadFile(instanceFile())
+	if err != nil {
+		return 0, ""
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) >= 1 {
+		pid, _ = strconv.Atoi(strings.TrimSpace(lines[0]))
+	}
+	if len(lines) >= 2 {
+		version = strings.TrimSpace(lines[1])
+	}
+	return pid, version
+}
+
+// processIsHexDictate guards against PID reuse before terminating.
+func processIsHexDictate(pid int) bool {
+	h, _, _ := pOpenProcess.Call(0x1000, 0, uintptr(pid)) // QUERY_LIMITED_INFORMATION
+	if h == 0 {
+		return false
+	}
+	defer pCloseHandle.Call(h)
+	buf := make([]uint16, 520)
+	size := uint32(len(buf))
+	r, _, _ := pQueryFullProcessImageNameW.Call(h, 0,
+		uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)))
+	if r == 0 {
+		return false
+	}
+	return strings.Contains(strings.ToLower(syscall.UTF16ToString(buf)), "hex-dictate")
+}
+
+func terminatePid(pid int) bool {
+	h, _, _ := pOpenProcess.Call(0x0001|0x00100000, 0, uintptr(pid)) // TERMINATE|SYNCHRONIZE
+	if h == 0 {
+		return false
+	}
+	defer pCloseHandle.Call(h)
+	r, _, _ := pTerminateProcess.Call(h, 1)
+	if r == 0 {
+		return false
+	}
+	pWaitForSingleObject.Call(h, 5000)
+	return true
+}
+
+// windowResponsive: SendMessageTimeout(WM_NULL) — a frozen window
+// (no pumping thread) times out instead of hanging us.
+func windowResponsive(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	var res uintptr
+	r, _, _ := pSendMessageTimeoutW.Call(hwnd, 0, 0, 0, 0x0002, // SMTO_ABORTIFHUNG
+		1500, uintptr(unsafe.Pointer(&res)))
+	return r != 0
+}
+
+// acquireSingleInstance returns false when this copy should exit
+// (healthy copy focused). Frozen/older copies are replaced.
+func acquireSingleInstance(restartWait bool) bool {
+	for attempt := 0; attempt < 60; attempt++ {
+		// Use the errno returned by Call itself: a separate
+		// GetLastError call is clobbered by the Go runtime between
+		// syscalls, so ERROR_ALREADY_EXISTS was never seen and every
+		// launch thought it owned the mutex.
+		h, _, errno := pCreateMutexW.Call(0, 1, uintptr(unsafe.Pointer(u16("HexDictateSingleInstance"))))
+		e := uintptr(0)
+		if en, ok := errno.(syscall.Errno); ok {
+			e = uintptr(en)
+		}
+		if e != 183 { // we own it
+			logLine("SINGLE-INSTANCE acquired attempt=%d", attempt)
+			return true
+		}
+		if h != 0 {
+			pCloseHandle.Call(h)
+		}
+		if restartWait {
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		pid, ver := readInstanceFile()
+		hwnd, _, _ := pFindWindowW.Call(uintptr(unsafe.Pointer(u16("HexDictateWindow"))), 0)
+		resp := windowResponsive(hwnd)
+		decision := takeoverDecision(ver, appVersion, resp)
+		logLine("SINGLE-INSTANCE existing pid=%d version=%q responsive=%v decision=%s",
+			pid, ver, resp, decision)
+		if decision == "focus" {
+			if hwnd != 0 {
+				pPostMessageW.Call(hwnd, wmShowWindow, 0, 0)
+			}
+			return false
+		}
+		// replace: kill the frozen/old copy, then take the mutex
+		if pid > 0 && pid != os.Getpid() && processIsHexDictate(pid) {
+			if terminatePid(pid) {
+				logLine("SINGLE-INSTANCE terminated old pid=%d", pid)
+			} else {
+				logLine("SINGLE-INSTANCE terminate pid=%d failed", pid)
+			}
+		} else {
+			logLine("SINGLE-INSTANCE old pid unknown/not ours (%d); waiting for mutex", pid)
+			time.Sleep(500 * time.Millisecond)
+		}
+	}
+	logLine("SINGLE-INSTANCE could not acquire after retries; starting anyway")
+	return true
+}
+
+// safeGo runs a background job with panic recovery: a crash in any
+// worker becomes a Bengali error in the window + log, never a dead
+// or frozen app.
+func safeGo(name string, fn func()) {
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logLine("PANIC in %s: %v", name, r)
+				setStartupStep("")
+				setStatus("একটা সমস্যা হইছিল, সামলাইয়া নিছি",
+					fmt.Sprintf("%s-এ error: %v — app চলতেছে, আবার চেষ্টা করো। Log-এ details আছে।", name, r))
+				postUI(wmShowWindow)
+			}
+		}()
+		fn()
+	}()
+}
+
 func runDictation() {
+	// THE startup-freeze root cause: Win32 windows, the message pump
+	// and the low-level keyboard hook are bound to the OS thread that
+	// created them. Go migrates goroutines between OS threads unless
+	// locked — then GetMessage waits on the wrong thread's queue, the
+	// window paints half-way and Windows marks it "Not Responding".
+	// Lock this goroutine to its OS thread for the app's lifetime.
+	runtime.LockOSThread()
+	defer func() {
+		if r := recover(); r != nil {
+			logLine("PANIC in UI thread: %v", r)
+			messageBox(fmt.Sprintf("Hex Dictate-এ একটা সমস্যা হইছে:\n%v\n\nLog file-এ details আছে (hex-dictate.log)। App আবার চালাও।", r),
+				"Hex Dictate v"+appVersion+" — সমস্যা হইছে", mbOK|mbIconError)
+		}
+	}()
+	startupSince = time.Now()
+	logLine("START v%s pid=%d args=%v", appVersion, os.Getpid(), os.Args[1:])
+
+	// DPI awareness before any window: crisp + correct size at
+	// 125%/150% scaling.
+	if r, _, _ := pSetProcessDpiAwarenessContext.Call(0xFFFFFFFFFFFFFFFC); r == 0 { // PER_MONITOR_AWARE_V2 (-4)
+		pSetProcessDPIAware.Call()
+	}
+
 	loadSettings()
 	installStatusHooks()
 
-	// --uninstall (Windows Apps list / shortcut): confirm + cleanup
-	// + self-delete, without starting the GUI or the single-instance
-	// mutex (a running copy must not block uninstall).
 	for _, a := range os.Args {
-		if a == "--uninstall" {
-			proceed, keepModels := confirmUninstall()
-			if !proceed {
-				return
+		if a == "--uninstall" || a == "--uninstall-keep-models" || a == "--uninstall-delete-models" {
+			if a == "--uninstall" {
+				proceed, keepModels := confirmUninstall()
+				if !proceed {
+					return
+				}
+				performUninstall(keepModels, true)
+			} else {
+				performUninstall(a == "--uninstall-keep-models", false)
 			}
-			performUninstall(keepModels, true)
 			return
 		}
 	}
 
-	// --demo <state>: show GUI in a given state (screenshots/tests)
 	demo := ""
 	for i, a := range os.Args {
 		if a == "--demo" && i+1 < len(os.Args) {
 			demo = os.Args[i+1]
 		}
 	}
-	demoMode = demo != ""
+	actionsTest := false
+	for _, a := range os.Args {
+		if a == "--actions-test" {
+			actionsTest = true
+		}
+	}
+	demoMode = demo != "" || actionsTest
 	startInTray := false
+	restartWait := false
 	for _, a := range os.Args {
 		if a == "--tray" || a == "--minimized" {
 			startInTray = true
 		}
-	}
-
-	restartWait := false
-	for _, a := range os.Args {
 		if a == "--restart-wait" {
 			restartWait = true
 		}
 	}
-	if !demoMode {
-		// Restart: old copy is quitting; wait for its mutex to free
-		// instead of focusing it and dying.
-		for attempt := 0; ; attempt++ {
-			h, _, _ := pCreateMutexW.Call(0, 1, uintptr(unsafe.Pointer(u16("HexDictateSingleInstance"))))
-			e, _, _ := pGetLastError.Call()
-			if e != 183 {
-				break
-			}
-			if !restartWait || attempt >= 50 {
-				if h != 0 {
-					pCloseHandle.Call(h)
-				}
-				_ = e
-				break
-			}
-			if h != 0 {
-				pCloseHandle.Call(h)
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		if e, _, _ := pGetLastError.Call(); e == 183 && !restartWait {
-			// already running: just bring its window to front
-			if h, _, _ := pFindWindowW.Call(uintptr(unsafe.Pointer(u16("HexDictateWindow"))), 0); h != 0 {
-				pPostMessageW.Call(h, wmShowWindow, 0, 0)
-			}
-			logLine("SINGLE-INSTANCE: already running, focused existing window")
-			return
-		}
-	}
 
 	if !demoMode {
-		// checkbox shows real registry state; first run turns it ON
-		if settingFirstRunDone {
-			settingAutostart = autostartEnabled()
+		setStartupStep("আগের copy আছে কিনা দেখতেছি")
+		if !acquireSingleInstance(restartWait) {
+			logLine("SINGLE-INSTANCE: healthy copy focused, exiting")
+			return
 		}
+		writeInstanceFile()
 	}
+
+	// Window FIRST, pump immediately after: every heavy init step
+	// (registry, shortcut, engine extract/probe, model check) runs
+	// in background goroutines with named progress + watchdog.
+	setStartupStep("Window খুলতেছি")
 	createMainWindow()
 	if startInTray && !demoMode {
 		logLine("START in tray (--tray)")
 	} else {
 		pShowWindow.Call(hwndMain, swShow)
 	}
-	trayIcon("Hex Dictate — F9 বাংলা / F10 English", "")
+	applyScroll()
+	logLine("WINDOW shown after %s", time.Since(startupSince).Round(time.Millisecond))
+	trayIcon("Hex Dictate v"+appVersion+" — F9 বাংলা / F10 English", "")
 	if startInTray && !demoMode {
-		trayBalloon("Hex Dictate tray-তে চালু হইছে। F9 বাংলা / F10 English — cursor যেখানে, লেখা সেখানে।")
+		trayBalloon("Hex Dictate v" + appVersion + " tray-তে চালু হইছে। F9 বাংলা / F10 English — cursor যেখানে, লেখা সেখানে।")
 	}
 	refreshUI()
-	pSetTimer.Call(hwndMain, 1, 500, 0)
-	if !demoMode {
-		go func() { // never block the message pump at startup
-			firstRunSetup()
-			registerUninstallEntry() // Windows Apps list entry
-			postUI(wmStatusUpdate)
-		}()
-	}
-	logLine("GUI shown demo=%q", demo)
+	pSetTimer.Call(hwndMain, 1, 250, 0) // spinner/heartbeat/watchdog
 
-	if demoMode {
+	if actionsTest {
+		setStartupStep("")
+		setStatus("Ready — F9 বাংলা / F10 English", "Actions test চলতেছে…")
+		safeGo("actions-test", func() {
+			step := func(name string, fn func()) {
+				defer func() {
+					if r := recover(); r != nil {
+						logLine("ACTION-TEST %s PANIC %v", name, r)
+					}
+				}()
+				fn()
+				logLine("ACTION-TEST %s ok", name)
+			}
+			time.Sleep(600 * time.Millisecond)
+			step("hotkey-cycle", func() { cycleHotkey("bn"); cycleHotkey("en"); cycleHotkey("bn"); cycleHotkey("en") })
+			step("pause-toggle", func() { togglePause(); togglePause() })
+			step("mic-cache", func() { refreshMicCacheAsync(); time.Sleep(800 * time.Millisecond); _ = micLabel(); cycleMic() })
+			step("minimize-restore", func() { minimizeToTaskbar(); time.Sleep(400 * time.Millisecond); showMainWindow() })
+			step("tray-hide-show", func() { hideToTray(false); time.Sleep(400 * time.Millisecond); showMainWindow() })
+			step("cancel", func() { registerCancel("actions-test"); cancelBusy(); clearCancel(); cancelCurrent() })
+			step("update-check", func() { checkUpdate(); time.Sleep(2500 * time.Millisecond) })
+			step("delete-models-temp", func() {
+				d, _ := os.MkdirTemp("", "hex-del-test")
+				os.MkdirAll(filepath.Join(d, "models"), 0o755)
+				os.WriteFile(filepath.Join(d, "models", "x.gguf"), make([]byte, 1000), 0o644)
+				freed, err := deleteModelFiles(d)
+				logLine("ACTION-TEST delete-models freed=%d err=%v", freed, err)
+			})
+			step("self-test", func() { selfTest(); time.Sleep(6 * time.Second) })
+			logLine("ACTION-TEST ALL DONE")
+			time.Sleep(500 * time.Millisecond)
+			postUI(wmQuitApp)
+		})
+	} else if demoMode {
+		setStartupStep("")
 		switch demo {
 		case "recording":
 			setStatus("Recording… বাংলা (Bengali) বলো", "শেষ হলে F9 ছেড়ে দাও অথবা আবার F9 চাপো। নিচের bar নড়লে বুঝবা শোনা যাচ্ছে।")
@@ -1986,25 +2329,26 @@ func runDictation() {
 			demoModelBn, demoModelEn = 0, 0
 			setStatus("Model download লাগবে", "নিচে Download button চাপো — progress window-তেই দেখাবে। একবারই হবে।")
 			refreshModels()
-		case "models-all":
-			demoModelBn, demoModelEn = 1, 1
-			setStatus("Ready — F9 বাংলা / F10 English", "দুইটা model-ই Available আছে ✓। Cursor যেখানে রাখবা লেখা সেখানে বসবে।")
-			refreshModels()
-		case "options":
+		case "models-all", "options":
 			demoModelBn, demoModelEn = 1, 1
 			setStatus("Ready — F9 বাংলা / F10 English", "সব অপশন নিচে: minimize, tray, hotkey/mic বদলানো, pause, restart, update, uninstall।")
 			refreshModels()
 			refreshOptionLabels()
-		default: // ready: bn available, en not (both states visible)
+		case "startup":
+			// screenshot state: spinner step visible
+			startupSince = time.Now().Add(-3 * time.Second)
+			setStartupStep("Engine যাচাই হইতেছে")
+			setStatus("চালু হচ্ছে…", "একটু অপেক্ষা করো।")
+		default:
 			demoModelBn, demoModelEn = 1, 0
 			setStatus("Ready — F9 বাংলা / F10 English", "Cursor যেখানে রাখবা লেখা সেখানে বসবে। F9 চেপে ধরে বলো, ছেড়ে দিলেই লেখা।")
 			refreshModels()
 		}
 		redrawAll()
 	} else {
-		// keyboard hook: sees key DOWN and UP (hold + tap both work)
+		// keyboard hook on THIS (locked) thread, which pumps below
 		hInst, _, _ := pGetModuleHandleW.Call(0)
-		h, _, _ := pSetWindowsHookExW.Call(13, syscall.NewCallback(hookProc), hInst, 0)
+		h, _, _ := pSetWindowsHookExW.Call(13, hookCallback(), hInst, 0)
 		hookHandle = h
 		if h == 0 {
 			logLine("HOOK failed, falling back to RegisterHotKey toggle")
@@ -2017,44 +2361,67 @@ func runDictation() {
 		}
 
 		setStatus("চালু হচ্ছে…", "একটু অপেক্ষা করো।")
-		go func() {
+		startModelChecker()
+		refreshMicCacheAsync()
+		safeGo("startup", func() {
+			defer setStartupStep("")
 			ctx := registerCancel("startup model check")
 			defer clearCancel()
+
+			setStartupStep("Desktop icon / autostart দেখতেছি")
+			firstRunSetup()
+			registerUninstallEntry()
+			if settingFirstRunDone {
+				settingAutostart = autostartEnabled()
+			}
+			postUI(wmStatusUpdate)
+			if hChkAutostart != 0 {
+				v := uintptr(0)
+				if settingAutostart {
+					v = 1
+				}
+				pSendMessageW.Call(hChkAutostart, bmSetCheck, v, 0)
+			}
+
+			setStartupStep("Engine বের করতেছি")
 			dir := appDir()
 			engine, err := enginePath(dir)
 			if err != nil {
-				setStatus("Error হইছে", err.Error())
+				setStatus("Error হইছে", err.Error()+" — Test করো চাপো, log পাঠাও।")
 				return
 			}
+			setStartupStep("Engine যাচাই হইতেছে")
 			if err := engineProbe(ctx, engine); err != nil {
 				setStatus("Engine চলতেছে না!", err.Error()+" — Test করো চাপো, log পাঠাও।")
 				logLine("STARTUP engine probe failed %v", err)
 				postUI(wmShowWindow)
 				return
 			}
+			setStartupStep("বাংলা model দেখতেছি")
 			mu.Lock()
 			busy = true
 			mu.Unlock()
-			_, err = ensureModelCtx(ctx, dir, models["bn"]) // visible progress
+			_, err = ensureModelCtx(ctx, dir, models["bn"])
 			mu.Lock()
 			busy = false
 			mu.Unlock()
 			invalidateModelCache()
 			postUI(wmStatusUpdate)
 			if err != nil {
-				setStatus("বাংলা model download হইলো না", err.Error()+" — internet দেখে app আবার চালাও।")
+				setStatus("বাংলা model download হইলো না", err.Error()+" — internet দেখে Download button চাপো।")
 				setProgress(-1)
 				beep(250, 350)
 				return
 			}
 			enNote := ""
-			if _, ok := modelPresent(dir, models["en"]); !ok {
+			if !modelAvailable("en") {
 				enNote = " English model প্রথম F10-এ download হবে।"
 			}
+			logLine("STARTUP ready in %s", time.Since(startupSince).Round(time.Millisecond))
 			setStatus("Ready — F9 বাংলা / F10 English",
-				"Cursor যেখানে রাখবা লেখা সেখানে বসবে। F9 চেপে ধরে বলো, ছেড়ে দিলেই লেখা।"+enNote)
+				"v"+appVersion+" চলতেছে। Cursor যেখানে রাখবা লেখা সেখানে বসবে। F9 চেপে ধরে বলো, ছেড়ে দিলেই লেখা।"+enNote)
 			beep(990, 100)
-		}()
+		})
 	}
 
 	var m msg
@@ -2066,4 +2433,5 @@ func runDictation() {
 		pTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
 		pDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 	}
+	logLine("EXIT message loop ended")
 }

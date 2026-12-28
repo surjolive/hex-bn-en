@@ -149,9 +149,11 @@ func logLine(format string, args ...any) {
 	logMu.Lock()
 	defer logMu.Unlock()
 	line := time.Now().Format("15:04:05.000") + " " + fmt.Sprintf(format, args...) + "\n"
+	// No f.Sync() per line: fsync on a slow/antivirus-scanned disk
+	// can stall for seconds, and logLine is called from the UI
+	// thread too — that stall looked like "Not Responding".
 	for _, f := range logFiles {
 		f.WriteString(line)
-		f.Sync()
 	}
 }
 

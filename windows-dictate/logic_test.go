@@ -311,3 +311,46 @@ func TestDeleteModelsAndSelfDeleteBatch(t *testing.T) {
 		t.Fatal("keep-models batch must not rmdir app dir")
 	}
 }
+
+func TestTakeoverDecision(t *testing.T) {
+	cases := []struct {
+		existing, mine string
+		responsive     bool
+		want           string
+	}{
+		{"1.1.0", "1.2.0", true, "replace"},  // old build: replace even if alive
+		{"1.1.0", "1.2.0", false, "replace"}, // Boss's frozen copy
+		{"1.2.0", "1.2.0", true, "focus"},    // healthy same version
+		{"1.2.0", "1.2.0", false, "replace"}, // frozen same version
+		{"", "1.2.0", false, "replace"},      // pre-1.2 copy, no instance file
+		{"", "1.2.0", true, "focus"},
+		{"1.3.0", "1.2.0", true, "focus"}, // newer copy running: don't kill it
+	}
+	for _, c := range cases {
+		if got := takeoverDecision(c.existing, c.mine, c.responsive); got != c.want {
+			t.Fatalf("takeoverDecision(%q,%q,%v)=%q want %q", c.existing, c.mine, c.responsive, got, c.want)
+		}
+	}
+}
+
+func TestFitAndScroll(t *testing.T) {
+	// 1366x768 at 100% (work ~1366x728), 125% (~1093x582), 150% (~910x485)
+	for _, tc := range []struct{ workW, workH int }{{1366, 728}, {1093, 582}, {910, 485}, {1920, 1040}} {
+		w, h := fitWindowSize(560, 824, tc.workW, tc.workH)
+		if w > tc.workW || h > tc.workH {
+			t.Fatalf("work %dx%d -> window %dx%d overflows", tc.workW, tc.workH, w, h)
+		}
+	}
+	if w, h := fitWindowSize(560, 824, 1920, 1040); w != 560 || h != 824 {
+		t.Fatalf("big screen should keep design size, got %dx%d", w, h)
+	}
+	if got := clampScroll(-50, 784, 500); got != 0 {
+		t.Fatalf("clampScroll low=%d", got)
+	}
+	if got := clampScroll(9999, 784, 500); got != 284 {
+		t.Fatalf("clampScroll high=%d", got)
+	}
+	if got := clampScroll(100, 784, 900); got != 0 {
+		t.Fatalf("clampScroll fits=%d", got)
+	}
+}
